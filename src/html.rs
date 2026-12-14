@@ -1,0 +1,181 @@
+use std::{sync::Arc};
+
+use axum::{extract::{Path, Query, State}, response::Html};
+use icu::locale::{Locale};
+use jiff::{Timestamp, Unit, tz::{Offset, TimeZone}};
+use maud::{DOCTYPE, Html as PreEscaped, html};
+use serde::{Deserialize, Serialize};
+
+use crate::{AppState, Error, bsky::{self, HasLexicon}, patterns::{DID, RecordUri, TID}, style::MAIN_STYLE, utils::{Origin, format_duration}};
+
+#[derive(Debug, Clone)]
+pub(crate) struct PostFacade {
+    author_display_name: Option<String>,
+    author_handle: String,
+    author_did: String,
+    post_content: String,
+    post_rkey: String,
+    post_date: Timestamp
+}
+
+pub fn facade(post: bsky::PostView) -> Option<PostFacade> {
+    match post.record {
+        bsky::Record::AppBskyFeedPost(r) => Some(PostFacade {
+            author_did: post.author.did.did,
+            author_display_name: post.author.display_name,
+            author_handle: post.author.handle,
+            post_content: r.text,
+            post_date: post.indexed_at,
+            post_rkey: post.uri.rkey.rkey,
+        }),
+        _ => None
+    }
+}
+
+pub async fn posts(origin: Origin, posts: Vec<PostFacade>) -> Result<PreEscaped, Error> {
+    let now = Timestamp::now();
+
+    let root_uri = format!("{}://{}", origin.proto, origin.host);
+
+    // TODO: make other locales work!
+    let locale: Locale = "en".parse()?;
+    let timezone = TimeZone::fixed(Offset::constant(-5));
+
+    let now_civil = timezone.to_zoned_datetime(timezone.to_datetime(now))?;
+
+    Ok(html! {
+        // Should use u-like-of and u-repost-of as necessary
+        .posts {
+            @for post in posts {
+                .post .h-entry {
+                    a .post-permalink-overlay .u-url href=(format!("{}/post/{}/{}", root_uri, post.author_did, post.post_rkey)) {}
+                    a .hidden .u-uri href=(format!("at://{}/app.bsky.feed.post/{}", post.author_did, post.post_rkey)) {}
+                    .post-header {
+                        a .post-author .post-author-link .p-author .h-card .u-url href=(format!("{}/profile/{}", root_uri, post.author_handle)) {
+                            @if let Some(disp_name) = post.author_display_name {
+                                span .post-author-header-element .post-author-name .p-name { (disp_name) }
+                            }
+                            span .post-author-header-element .post-author-handle { (format!("@{}", post.author_handle)) }
+                            a .hidden .u-uri href=(format!("at://{}", post.author_did)) {}
+                        }
+                        span .post-author-header-element { "\u{00b7}" }
+                        span .post-author-header-element .post-time .dt-published time datetime=(post.post_date.to_string()) {
+                            // TODO: this needs to localize
+                            ({
+                                let date_civil = timezone.to_zoned_datetime(timezone.to_datetime(post.post_date))?;
+                                let diff = date_civil.until((Unit::Year, &now_civil))?;
+                                let diff = if diff.is_negative() {
+                                    Default::default()
+                                } else {
+                                    diff.to_duration(&date_civil)?.unsigned_abs()
+                                };
+                                format_duration(&locale, diff)
+                            })
+                        }
+                    }
+                    .post-content .e-content {
+                        p .post-content-text {
+                            (post.post_content)
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[derive(Deserialize, Debug)]
+pub(crate) struct ShowFeed {
+    cursor: Option<String>,
+    feed: Option<RecordUri>
+}
+
+#[derive(Debug, Serialize)]
+struct XrpcGetFeed {
+    limit: Option<u32>,
+    cursor: Option<String>,
+    feed: RecordUri
+}
+
+const DEFAULT_PAGE_LIMIT: u32 = 20;
+
+#[axum::debug_handler]
+pub async fn feed(origin: Origin, state: State<Arc<AppState>>, Query(query): Query<ShowFeed>) -> Result<Html<String>, Error> {
+    let feed = query.feed.as_ref().unwrap_or(&state.atproto_defaults.default_feed);
+
+    let target = format!("{}/xrpc/app.bsky.feed.getFeed?{}", state.atproto_defaults.appview, serde_urlencoded::to_string(XrpcGetFeed {
+        feed: feed.to_owned(),
+        cursor: query.cursor,
+        limit: Some(DEFAULT_PAGE_LIMIT)
+    })?);
+
+    let result: bsky::AppBskyFeedGetFeed = serde_json::from_slice(&reqwest::get(target).await?.error_for_status()?.bytes().await?)?;
+
+    let mut post_list = vec![];
+    for post in result.feed {
+        match facade(post.post) {
+            Some(facade) => post_list.push(facade),
+            _ => {}
+        }
+    }
+
+    Ok(page(posts(origin, post_list).await?).await)
+}
+
+const DEFAULT_COMMENT_DEPTH: u32 = 5;
+const DEFAULT_PARENT_HEIGHT: u32 = 3;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct XrpcGetPostThread {
+    uri: RecordUri,
+    depth: Option<u32>,
+    parent_height: Option<u32>
+}
+
+#[axum::debug_handler]
+pub async fn post(origin: Origin, state: State<Arc<AppState>>, Path((author, rkey)): Path<(DID, TID)>) -> Result<Html<String>, Error> {
+    let target = format!("{}/xrpc/app.bsky.feed.getPostThread?{}", state.atproto_defaults.appview, serde_urlencoded::to_string(XrpcGetPostThread {
+        depth: Some(DEFAULT_COMMENT_DEPTH),
+        parent_height: Some(DEFAULT_PARENT_HEIGHT),
+        uri: RecordUri {
+            did: author,
+            collection: bsky::AppBskyFeedPost::nsid(),
+            rkey: rkey.into()
+        }
+    })?);
+
+    let result: bsky::AppBskyFeedGetPostThread = serde_json::from_slice(&reqwest::get(target).await?.error_for_status()?.bytes().await?)?;
+
+    let mut post_list = vec![];
+    match result.thread {
+        bsky::PostEntry::ThreadViewPost(thread_view_post) => {
+            match facade(thread_view_post.post) {
+                Some(f) => post_list.push(f),
+                _ => {}
+            }
+        },
+        _ => {} // TODO: error handling
+    }
+
+    Ok(page(posts(origin, post_list).await?).await)
+}
+
+pub async fn page(content: PreEscaped) -> Html<String> {
+    Html(html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                link rel="stylesheet" href=(format!("/style-{}.css", MAIN_STYLE.short()));
+            }
+            body {
+                header .before-view {}
+                main .main-view {
+                    (content)
+                }
+                footer .after-view {}
+            }
+        }
+    }.into_string())
+}
