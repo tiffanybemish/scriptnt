@@ -10,7 +10,7 @@ use crate::{AppState, Error, bsky::{self, HasLexicon}, patterns::{DID, RecordUri
 
 #[derive(Debug, Clone)]
 pub(crate) struct PostFacade {
-    author_display_name: Option<String>,
+    author_display_name: String,
     author_handle: String,
     author_did: String,
     post_content: String,
@@ -22,7 +22,11 @@ pub fn facade(post: bsky::PostView) -> Option<PostFacade> {
     match post.record {
         bsky::Record::AppBskyFeedPost(r) => Some(PostFacade {
             author_did: post.author.did.did,
-            author_display_name: post.author.display_name,
+            author_display_name: post.author.display_name.and_then(|s| if s.trim().is_empty() {
+                None
+            } else {
+                Some(s.trim().to_owned())
+            }).unwrap_or_else(|| post.author.handle.clone()),
             author_handle: post.author.handle,
             post_content: r.text,
             post_date: post.indexed_at,
@@ -48,12 +52,12 @@ pub async fn posts(origin: Origin, posts: Vec<PostFacade>) -> Result<PreEscaped,
         .posts {
             @for post in posts {
                 .post .h-entry {
-                    a .post-permalink-overlay .u-url href=(format!("{}/post/{}/{}", root_uri, post.author_did, post.post_rkey)) {}
+                    a .post-permalink-overlay .u-url href=(format!("{}/profile/{}/post/{}", root_uri, post.author_did, post.post_rkey)) {}
                     a .hidden .u-uri href=(format!("at://{}/app.bsky.feed.post/{}", post.author_did, post.post_rkey)) {}
                     .post-header {
                         a .post-author .post-author-link .p-author .h-card .u-url href=(format!("{}/profile/{}", root_uri, post.author_handle)) {
-                            @if let Some(disp_name) = post.author_display_name {
-                                span .post-author-header-element .post-author-name .p-name { (disp_name) }
+                            span .post-author-header-element .post-author-name .p-name {
+                                (post.author_display_name)
                             }
                             span .post-author-header-element .post-author-handle { (format!("@{}", post.author_handle)) }
                             a .hidden .u-uri href=(format!("at://{}", post.author_did)) {}
@@ -135,6 +139,8 @@ struct XrpcGetPostThread {
 
 #[axum::debug_handler]
 pub async fn post(origin: Origin, state: State<Arc<AppState>>, Path((author, rkey)): Path<(DID, TID)>) -> Result<Html<String>, Error> {
+    // TODO: handle handles
+
     let target = format!("{}/xrpc/app.bsky.feed.getPostThread?{}", state.atproto_defaults.appview, serde_urlencoded::to_string(XrpcGetPostThread {
         depth: Some(DEFAULT_COMMENT_DEPTH),
         parent_height: Some(DEFAULT_PARENT_HEIGHT),
@@ -156,7 +162,7 @@ pub async fn post(origin: Origin, state: State<Arc<AppState>>, Path((author, rke
             }
         },
         _ => {} // TODO: error handling
-    }
+    } // TODO: rest of thread
 
     Ok(page(posts(origin, post_list).await?).await)
 }

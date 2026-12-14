@@ -65,7 +65,7 @@ async fn main() -> Result<(), Error> {
     let app = Router::new()
         .route(&format!("/style-{}.css", MAIN_STYLE.short()), get(&MAIN_STYLE))
         .route("/", get(html::feed))
-        .route("/post/{author}/{rkey}", get(html::post))
+        .route("/profile/{author}/post/{rkey}", get(html::post))
         .with_state(state.clone());
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", state.origin.port)).await.unwrap();
