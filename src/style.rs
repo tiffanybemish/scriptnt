@@ -28,7 +28,7 @@ impl IntoResponse for &Stylesheet<'_> {
 }
 
 pub(crate) const fn style<'a>(contents: & 'a str) -> Stylesheet<'a> {
-    let hash: &[u8; 48] = &Sha384::new().update("foo".as_bytes()).finalize();
+    let hash: &[u8; 48] = &Sha384::new().update(contents.as_bytes()).finalize();
     let hash_part: &[u8] = hash.split_at(6).0;
     let encoded: ArrayStr<8> = const_base::WrongOutputLength::unwrap(const_base::encode(
             hash_part,
