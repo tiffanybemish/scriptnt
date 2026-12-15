@@ -10,6 +10,7 @@ mod utils;
 mod style;
 mod html;
 mod patterns;
+mod icons;
 pub(crate) mod bsky;
 
 #[derive(Debug)]

@@ -608,6 +608,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "format_num"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14ac05eb8d2eb4ed1eeff847911deae077b0b53332465de9d6a26b0ea9961bc8"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2185,6 +2194,7 @@ dependencies = [
  "bytes",
  "const_base",
  "env_logger",
+ "format_num",
  "icu",
  "isolang",
  "jiff",

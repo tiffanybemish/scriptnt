@@ -61,7 +61,8 @@ pub struct ProfileViewBasic {
     pub did: DID,
     pub handle: String,
     // kind: ,
-    pub avatar: Url,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<Url>,
     // labels: ,
     // viewer: ,
     #[serde(skip_serializing_if = "Option::is_none")]

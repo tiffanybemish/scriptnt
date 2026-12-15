@@ -1,21 +1,28 @@
 use std::{sync::Arc};
 
 use axum::{extract::{Path, Query, State}, response::Html};
+use format_num::format_num;
 use icu::locale::{Locale};
 use jiff::{Timestamp, Unit, tz::{Offset, TimeZone}};
 use maud::{DOCTYPE, Html as PreEscaped, html};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
-use crate::{AppState, Error, bsky::{self, HasLexicon}, patterns::{DID, RecordUri, TID}, style::MAIN_STYLE, utils::{Origin, format_duration}};
+use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{DID, RecordUri, TID}, style::MAIN_STYLE, utils::{Origin, format_duration}};
 
 #[derive(Debug, Clone)]
 pub(crate) struct PostFacade {
     author_display_name: String,
     author_handle: String,
     author_did: String,
+    author_avatar: Option<Url>,
     post_content: String,
     post_rkey: String,
-    post_date: Timestamp
+    post_date: Timestamp,
+    like_count: u32,
+    quote_count: u32,
+    repost_count: u32,
+    reply_count: u32
 }
 
 pub fn facade(post: bsky::PostView) -> Option<PostFacade> {
@@ -28,9 +35,14 @@ pub fn facade(post: bsky::PostView) -> Option<PostFacade> {
                 Some(s.trim().to_owned())
             }).unwrap_or_else(|| post.author.handle.clone()),
             author_handle: post.author.handle,
+            author_avatar: post.author.avatar,
             post_content: r.text,
             post_date: post.indexed_at,
             post_rkey: post.uri.rkey.rkey,
+            like_count: post.like_count.unwrap_or_default(),
+            quote_count: post.quote_count.unwrap_or_default(),
+            repost_count: post.repost_count.unwrap_or_default(),
+            reply_count: post.reply_count.unwrap_or_default(),
         }),
         _ => None
     }
@@ -56,6 +68,11 @@ pub async fn posts(origin: Origin, posts: Vec<PostFacade>) -> Result<PreEscaped,
                     a .hidden .u-uri href=(format!("at://{}/app.bsky.feed.post/{}", post.author_did, post.post_rkey)) {}
                     .post-header {
                         a .post-author .post-author-link .p-author .h-card .u-url href=(format!("{}/profile/{}", root_uri, post.author_handle)) {
+                            @if let Some(uri) = post.author_avatar {
+                                img .post-author-avatar .u-logo width="42px" height="42px" src=(uri);
+                            } @else {
+                                img .post-author-avatar .u-logo width="42px" height="42px";
+                            }
                             span .post-author-header-element .post-author-name .p-name {
                                 (post.author_display_name)
                             }
@@ -82,13 +99,33 @@ pub async fn posts(origin: Origin, posts: Vec<PostFacade>) -> Result<PreEscaped,
                             (post.post_content)
                         }
                     }
+                    .post-interactions {
+                        span {
+                            (&icons::COMMENT)
+                            @if post.reply_count != 0 {
+                                (format!(" {}", format_num!(".2s", post.reply_count)))
+                            }
+                        }
+                        span {
+                            (&icons::BOOST)
+                            @if post.repost_count != 0 {
+                                (format!(" {}", format_num!(".2s", post.repost_count)))
+                            }
+                        }
+                        span {
+                            (&icons::HEART_HOLLOW)
+                            @if post.like_count != 0 {
+                                (format!(" {}", format_num!(".2s", post.like_count)))
+                            }
+                        }
+                    }
                 }
             }
         }
     })
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, Debug)]
 pub(crate) struct ShowFeed {
     cursor: Option<String>,
     feed: Option<RecordUri>
@@ -101,7 +138,7 @@ struct XrpcGetFeed {
     feed: RecordUri
 }
 
-const DEFAULT_PAGE_LIMIT: u32 = 20;
+const DEFAULT_PAGE_LIMIT: u32 = 30;
 
 #[axum::debug_handler]
 pub async fn feed(origin: Origin, state: State<Arc<AppState>>, Query(query): Query<ShowFeed>) -> Result<Html<String>, Error> {
@@ -123,11 +160,19 @@ pub async fn feed(origin: Origin, state: State<Arc<AppState>>, Query(query): Que
         }
     }
 
-    Ok(page(posts(origin, post_list).await?).await)
+    let root_uri = format!("{}://{}", origin.proto, origin.host);
+
+    Ok(page(html! {
+        (posts(origin, post_list).await?)
+        a .feed-more .own-row-center .simple-button href=(format!("{}?{}", root_uri, serde_urlencoded::to_string(ShowFeed {
+            feed: Some(feed.clone()),
+            cursor: result.cursor
+        })?)) { "Load more" }
+    }).await)
 }
 
 const DEFAULT_COMMENT_DEPTH: u32 = 5;
-const DEFAULT_PARENT_HEIGHT: u32 = 3;
+const DEFAULT_PARENT_HEIGHT: u32 = 5;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,7 +209,9 @@ pub async fn post(origin: Origin, state: State<Arc<AppState>>, Path((author, rke
         _ => {} // TODO: error handling
     } // TODO: rest of thread
 
-    Ok(page(posts(origin, post_list).await?).await)
+    Ok(page(html! {
+        (posts(origin, post_list).await?)
+    }).await)
 }
 
 pub async fn page(content: PreEscaped) -> Html<String> {

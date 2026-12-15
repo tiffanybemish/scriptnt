@@ -3,8 +3,12 @@
         --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
             "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji",
             "Segoe UI Symbol", "Noto Color Emoji";
-        --color-foreground: rgb(0, 0, 0);
-        --color-disabled: rgb(50, 50, 50);
+        --color-foreground: oklch(0 0 162);
+        --color-disabled: oklch(0.55 0 162);
+        --color-accent: oklch(0.7 0.1283 162);
+        --color-accent-text: oklch(1 0 162);
+        --color-accent-2: oklch(0.8794 0.0839 162);
+        --color-accent-2-text: oklch(0.5529 0.1036 162);
         --spacing: 0.125rem;
     }
 
@@ -63,6 +67,7 @@ body {
     margin-inline: auto;
     overflow-block: scroll;
     block-size: 100dvb;
+    padding-block-end: calc(var(--spacing) * 16);
 }
 
 .before-view {
@@ -93,9 +98,39 @@ body {
     display: none;
 }
 
+.simple-button {
+    background-color: var(--color-accent);
+    color: var(--color-accent-text);
+    border-radius: calc(var(--spacing) * 4);
+    padding-inline: calc(var(--spacing) * 8);
+    padding-block: calc(var(--spacing) * 4);
+    &:hover, &:active {
+        background-color: color-mix(in oklch, var(--color-accent), black 15%);
+    }
+}
+
+.own-row-center {
+    display: block;
+    margin-inline: auto;
+    inline-size: fit-content;
+}
+
+svg.icon {
+    box-sizing: content-box;
+    display: inline-block;
+    height: 1em;
+    overflow: visible;
+    vertical-align: -0.125em;
+    width: 1.25em;
+    path {
+        fill: currentColor;
+    }
+}
+
 .post {
     position: relative;
-    padding: calc(var(--spacing) * 4);
+    padding: calc(var(--spacing) * 8);
+    padding-inline-start: calc(var(--spacing) * 8);
 
     .post-permalink-overlay {
         content: "";
@@ -107,7 +142,11 @@ body {
         }
     }
 
-    .post-author-link, .post-content-text {
+    .post-header, .post-content, .post-interactions {
+        margin-inline-start: calc(42px + var(--spacing) * 8);
+    }
+
+    .post-author-link, .post-content-text, .post-interactions {
         position: relative;
         z-index: 2;
     }
@@ -117,17 +156,41 @@ body {
     }
 
     .post-header {
-        text-box: trim-start cap;
+        text-box: trim-start cap alphabetic;
+        * {
+            text-box: trim-start cap alphabetic;
+        }
 
         .post-author-header-element {
             font-weight: normal;
             color: var(--color-disabled);
+            display: inline-block;
+            max-width: 100%;
         }
 
         .post-author-name {
             font-weight: bold;
             color: var(--color-foreground);
+            &:hover, &:active {
+                text-decoration: underline;
+            }
         }
+
+        .post-author-avatar {
+            width: 42px;
+            height: 42px;
+            position: absolute;
+            inset-inline-start: calc(var(--spacing) * -8 - 42px);
+            inset-block-start: 0;
+            border-radius: 100%;
+        }
+    }
+
+    .post-interactions {
+        display: grid;
+        color: var(--color-disabled);
+        grid-template-columns: repeat(5, 1fr);
+        margin-block-start: calc(var(--spacing) * 4);
     }
 }
 
