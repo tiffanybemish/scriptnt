@@ -151,17 +151,14 @@ svg.icon {
         z-index: 2;
     }
 
-    .post-author-header-element {
-        padding-inline-end: calc(var(--spacing) * 4);
-    }
-
     .post-header {
         text-box: trim-start cap alphabetic;
         * {
             text-box: trim-start cap alphabetic;
         }
 
-        .post-author-header-element {
+        .post-header-element {
+            padding-inline-end: calc(var(--spacing) * 4);
             font-weight: normal;
             color: var(--color-disabled);
             display: inline-block;
@@ -183,6 +180,12 @@ svg.icon {
             inset-inline-start: calc(var(--spacing) * -8 - 42px);
             inset-block-start: 0;
             border-radius: 100%;
+        }
+    }
+
+    .post-content {
+        .post-content-text {
+            white-space: pre-wrap;
         }
     }
 

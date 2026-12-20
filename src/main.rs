@@ -1,8 +1,12 @@
-use std::{collections::HashSet, env, fmt::{Display, Formatter}, sync::Arc};
+use std::{collections::HashSet, env, fmt::{Display, Formatter}, str::FromStr, sync::Arc, time::Duration};
 
 use anyhow::anyhow;
 use axum::{Router, ServiceExt, http::StatusCode, response::{IntoResponse, Response}, routing::get};
-use log::{LevelFilter, error, info};
+use log::{LevelFilter, error, info, warn};
+use sqlx::{Pool, Sqlite, migrate, sqlite::{SqliteConnectOptions, SqlitePoolOptions}};
+use tokio::{signal, task::AbortHandle};
+use tower_sessions::{ExpiredDeletion, Expiry, SessionManagerLayer, cookie::{SameSite, time::SignedDuration}};
+use tower_sessions_sqlx_store::SqliteStore;
 
 use crate::{patterns::RecordUri, style::MAIN_STYLE};
 
@@ -11,6 +15,7 @@ mod style;
 mod html;
 mod patterns;
 mod icons;
+mod session;
 pub(crate) mod bsky;
 
 #[derive(Debug)]
@@ -28,7 +33,9 @@ pub(crate) struct AtProtoDefaults {
 #[derive(Debug)]
 pub(crate) struct AppState {
     origin: AppOrigin,
-    atproto_defaults: AtProtoDefaults
+    atproto_defaults: AtProtoDefaults,
+    dev: bool,
+    db: Pool<Sqlite>
 }
 
 #[tokio::main]
@@ -39,8 +46,38 @@ async fn main() -> Result<(), Error> {
         .format_timestamp(None)
         .init();
 
+    let db_url = "sqlite://main.db";
+    let sqlite_pool = SqlitePoolOptions::new()
+        .max_connections(20)
+        .idle_timeout(Duration::from_secs(60))
+        .acquire_timeout(Duration::from_secs(5))
+        .connect_with(
+            SqliteConnectOptions::from_str(db_url)
+                .unwrap()
+                .create_if_missing(true)
+                .foreign_keys(true)
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete),
+        )
+        .await?;
+    migrate!("./migrations").run(&sqlite_pool).await?;
+
+    let session_store = SqliteStore::new(sqlite_pool.clone());
+    session_store.migrate().await?;
+
+    let dev = if let Some(dev) = env::var_os("DEVELOPMENT") && dev == "TRUE" {
+        warn!("scriptnt is running in development mode. This is not meant to be used outside of testing!");
+        true
+    } else {
+        false
+    };
+
     let port = env::var_os("SCRIPTNT_PORT").unwrap_or("8632".to_owned().into()).to_str().ok_or_else(|| anyhow!("SCRIPTNT_PORT was not a string"))?.parse()?;
-    let permitted_origins_list: Vec<String> = env::var_os("SCRIPTNT_PERMITTED_ORIGINS").unwrap_or(format!("http://localhost:{}", port).into()).to_str()
+    let permitted_origins_list = env::var_os("SCRIPTNT_PERMITTED_ORIGINS");
+    let permitted_origins_list: Vec<String> = if dev {
+        permitted_origins_list.unwrap_or(format!("http://127.0.0.1:{}", port).into())
+    } else {
+        permitted_origins_list.ok_or_else(|| anyhow!("SCRIPTNT_PERMITTED_ORIGINS not provided"))?
+    }.to_str()
         .ok_or_else(|| anyhow!("SCRIPTNT_PERMITTED_ORIGINS was not a string"))?
         .split(',')
         .map(|s| s.to_owned())
@@ -54,12 +91,25 @@ async fn main() -> Result<(), Error> {
         atproto_defaults: AtProtoDefaults {
             appview: env::var_os("SCRIPTNT_DEFAULT_APPVIEW").unwrap_or("https://api.bsky.app".to_owned().into()).to_str().ok_or_else(|| anyhow!("SCRIPTNT_DEFAULT_APPVIEW was not a string"))?.to_owned(),
             default_feed: RecordUri::try_from(env::var_os("SCRIPTNT_DEFAULT_FEED").unwrap_or("at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot".to_owned().into()).to_str().ok_or_else(|| anyhow!("SCRIPTNT_DEFAULT_FEED was not a string"))?)?
-        }
+        },
+        dev: dev,
+        db: sqlite_pool
     };
 
     if state.atproto_defaults.appview.ends_with('/') {
         state.atproto_defaults.appview.pop();
     }
+
+    let deletion_task = tokio::task::spawn(
+        session_store
+            .clone()
+            .continuously_delete_expired(tokio::time::Duration::from_secs(60)),
+    );
+
+    let session_layer = SessionManagerLayer::new(session_store)
+        .with_secure(!dev) // Allow insecure only in development
+        .with_same_site(SameSite::Lax) // This means that nothing "dangerous" should happen behind GETs. This is necessary for oauth flows to work somewhat sensibly
+        .with_expiry(Expiry::OnInactivity(SignedDuration::days(14)));
 
     let state = Arc::new(state);
 
@@ -67,12 +117,44 @@ async fn main() -> Result<(), Error> {
         .route(&format!("/style-{}.css", MAIN_STYLE.short()), get(&MAIN_STYLE))
         .route("/", get(html::feed))
         .route("/profile/{author}/post/{rkey}", get(html::post))
+        .route("/auth", get(session::authorize))
+        .route("/auth/callback", get(session::callback))
+        .layer(session_layer)
         .with_state(state.clone());
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", state.origin.port)).await.unwrap();
     info!("Listening at {}", preferred_origin);
-    axum::serve(listener, ServiceExt::<axum::extract::Request>::into_make_service(app)).await?;
+    axum::serve(listener, ServiceExt::<axum::extract::Request>::into_make_service(app))
+        .with_graceful_shutdown(shutdown_signal(deletion_task.abort_handle()))
+        .await?;
+
+    deletion_task.await??;
+
     Ok(())
+}
+
+async fn shutdown_signal(deletion_task_abort_handle: AbortHandle) {
+    let ctrl_c = async {
+        signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("failed to install signal handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => { deletion_task_abort_handle.abort() },
+        _ = terminate => { deletion_task_abort_handle.abort() },
+    }
 }
 
 #[derive(Debug)]

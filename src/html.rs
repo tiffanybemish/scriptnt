@@ -67,20 +67,20 @@ pub async fn posts(origin: Origin, posts: Vec<PostFacade>) -> Result<PreEscaped,
                     a .post-permalink-overlay .u-url href=(format!("{}/profile/{}/post/{}", root_uri, post.author_did, post.post_rkey)) {}
                     a .hidden .u-uri href=(format!("at://{}/app.bsky.feed.post/{}", post.author_did, post.post_rkey)) {}
                     .post-header {
-                        a .post-author .post-author-link .p-author .h-card .u-url href=(format!("{}/profile/{}", root_uri, post.author_handle)) {
+                        a .post-author .post-author-link .p-author .h-card .u-url href=(format!("{}/profile/{}", root_uri, post.author_did)) {
                             @if let Some(uri) = post.author_avatar {
                                 img .post-author-avatar .u-logo width="42px" height="42px" src=(uri);
                             } @else {
                                 img .post-author-avatar .u-logo width="42px" height="42px";
                             }
-                            span .post-author-header-element .post-author-name .p-name {
+                            span .post-header-element .post-author-name .p-name {
                                 (post.author_display_name)
                             }
-                            span .post-author-header-element .post-author-handle { (format!("@{}", post.author_handle)) }
+                            span .post-header-element .post-author-handle { (format!("@{}", post.author_handle)) }
                             a .hidden .u-uri href=(format!("at://{}", post.author_did)) {}
                         }
-                        span .post-author-header-element { "\u{00b7}" }
-                        span .post-author-header-element .post-time .dt-published time datetime=(post.post_date.to_string()) {
+                        span .post-header-element { "\u{00b7}" }
+                        span .post-header-element .post-time .dt-published time datetime=(post.post_date.to_string()) {
                             // TODO: this needs to localize
                             ({
                                 let date_civil = timezone.to_zoned_datetime(timezone.to_datetime(post.post_date))?;

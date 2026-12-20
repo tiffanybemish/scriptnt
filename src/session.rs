@@ -1,0 +1,497 @@
+use std::{collections::HashMap, fmt::Display, pin::Pin, sync::Arc, time::Duration};
+
+use anyhow::anyhow;
+use axum::{Json, debug_handler, extract::{Query, State}, response::{IntoResponse, Redirect}};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Version, header::{AUTHORIZATION, WWW_AUTHENTICATE}};
+use oauth_dpop::DpopKey;
+use oauth2::{AccessToken, AsyncHttpClient, AuthUrl, AuthorizationCode, ClientId, CsrfToken, HttpRequest, HttpResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, TokenResponse, TokenUrl, basic::BasicClient};
+use reqwest::{Body, Client, IntoUrl, Request, RequestBuilder, Response, StatusCode};
+use rsky_identity::{IdResolver, types::IdentityResolverOpts};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::OnceCell;
+use tower_sessions::Session;
+use url::Url;
+
+use crate::{AppState, Error, utils::Origin};
+
+const ACCESS_TOKEN_KEY: &str = "access";
+const REFRESH_TOKEN_KEY: &str = "refresh";
+const PKCE_VERIFIER_KEY: &str = "pkce";
+const CSRF_TOKEN_KEY: &str = "csrf_token";
+const PDS_KEY: &str = "pds";
+const DPOP_NONCE_KEY: &str = "dpop_nonce";
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct AuthRequest {
+    auth_as: String
+}
+
+const OAUTH_PROTECTED_RESOURCE: &str = "/.well-known/oauth-protected-resource";
+#[derive(Debug, Deserialize)]
+struct OAuthProtectedResource {
+    authorization_servers: [Url; 1],
+}
+
+const OAUTH_AUTHORIZATION_SERVER: &str = "/.well-known/oauth-authorization-server";
+#[derive(Debug, Deserialize)]
+struct OAuthAuthorizationServer {
+    authorization_endpoint: Url,
+    token_endpoint: Url,
+    pushed_authorization_request_endpoint: Url
+}
+
+#[derive(Deserialize)]
+struct PushAuthorization {
+    request_uri: Url,
+}
+
+async fn get_dpop_key(state: &State<Arc<AppState>>) -> Result<&DpopKey, anyhow::Error> {
+    static DPOP_KEY: OnceCell<DpopKey> = OnceCell::const_new();
+    let dpop_key: Result<&DpopKey, anyhow::Error> = DPOP_KEY.get_or_try_init(async || {
+        let dpop_key: Option<DpopKey> = sqlx::query_scalar("SELECT dpop_key FROM dpop_key WHERE id = 1;")
+            .fetch_optional(&state.db)
+            .await?.and_then(|pem: String| match DpopKey::from_pkcs8_pem(&pem) {
+                Ok(key) => Some(key),
+                Err(e) => {
+                    log::error!("Issue decoding DPoP key: {}", e);
+                    None
+                }
+            });
+        Ok(if let Some(key) = dpop_key { key } else {
+            let key = DpopKey::generate()?;
+            sqlx::query("INSERT INTO dpop_key (id, dpop_key) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET dpop_key = excluded.dpop_key;")
+                .bind(key.to_pkcs8_pem().as_str())
+                .execute(&state.db)
+                .await?;
+            key
+        })
+    }).await;
+    dpop_key
+}
+
+#[derive(Debug)]
+pub(crate) struct WrappedRequestBuilder {
+    client: DPoPClient,
+    delegate: RequestBuilder
+}
+
+macro_rules! _delegate {
+    (
+        $(
+            $method:ident$(<$($type_name:ident),*>)?($($name:ident: $type:ty),*)
+            $( where { $($bounds:tt)+ } )?
+        ;)*
+    ) => {$(
+        pub(crate) fn $method$(<$($type_name),*>)?(self, $($name: $type),*) -> WrappedRequestBuilder
+            $(where $($bounds)+)?
+        {
+            WrappedRequestBuilder {
+                client: self.client,
+                delegate: self.delegate.$method$(::<$($type_name),*>)?($($name),*)
+            }
+        }
+    )*};
+    (@last_of $head:ident) => {
+        $head
+    };
+    (@last_of $head:ident $($tail:ident)+) => {
+        _delegate!($($tail)+)
+    };
+}
+
+impl WrappedRequestBuilder {
+    _delegate! {
+        header<K, V>(key: K, value: V) where {
+            HeaderName: TryFrom<K>, <HeaderName as TryFrom<K>>::Error: Into<http::Error>,
+            HeaderValue: TryFrom<V>, <HeaderValue as TryFrom<V>>::Error: Into<http::Error>
+        };
+        headers(headers: HeaderMap);
+        basic_auth<U, P>(username: U, password: Option<P>) where {
+            U: Display,
+            P: Display
+        };
+        bearer_auth<T>(token: T) where {
+            T: Display
+        };
+        body<T>(body: T) where {
+            T: Into<Body>
+        };
+        timeout(timeout: Duration);
+        //multipart(multipart: reqwest::multipart::Form);
+        //query<T>(query: &T) where { T: Serialize + ?Sized };
+        version(version: Version);
+        form<T>(form: &T) where { T: Serialize + ?Sized };
+        json<T>(json: &T) where { T: Serialize + ?Sized };
+    }
+
+    pub fn build(self) -> Result<Request, anyhow::Error> {
+        Ok(self.delegate.build()?)
+    }
+
+    pub fn build_split(self) -> (DPoPClient, Result<Request, anyhow::Error>) {
+        (self.client, self.delegate.build().map_err(|e| e.into()))
+    }
+
+    pub async fn send(self) -> Result<Response, anyhow::Error> {
+        self.client.http_client_impl(self.delegate.build()?).await
+    }
+
+    pub fn try_clone(&self) -> Option<WrappedRequestBuilder> {
+        self.delegate.try_clone().map(|b| {
+            WrappedRequestBuilder { client: self.client.clone(), delegate: b }
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DPoPClient {
+    client: reqwest::Client,
+    session: Session,
+    state: State<Arc<AppState>>,
+    send_dpop: bool,
+    send_auth: bool
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub(crate) struct StdAnyhowError(#[from] anyhow::Error);
+
+impl <'a> AsyncHttpClient<'a> for DPoPClient {
+    type Error = StdAnyhowError;
+    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse, Self::Error>> + Send + 'a>>;
+
+    fn call(&'a self, req: HttpRequest) -> Self::Future {
+        Box::pin(self._async_http_client_impl_typed(req))
+    }
+}
+
+impl DPoPClient {
+    pub fn new(client: reqwest::Client, session: Session, state: State<Arc<AppState>>) -> DPoPClient {
+        DPoPClient {
+            client, session, state,
+            send_dpop: true,
+            send_auth: true
+        }
+    }
+
+    pub fn no_dpop(self) -> DPoPClient {
+        DPoPClient {
+            send_dpop: false,
+            send_auth: false,
+            ..self
+        }
+    }
+
+    pub fn no_auth(self) -> DPoPClient {
+        DPoPClient {
+            send_auth: false,
+            ..self
+        }
+    }
+
+    async fn _async_http_client_impl_typed(&self, req: HttpRequest) -> Result<HttpResponse, StdAnyhowError> {
+        self._async_http_client_impl(req).await.map_err(|e| StdAnyhowError(e))
+    }
+
+    async fn _async_http_client_impl(&self, req: HttpRequest) -> Result<HttpResponse, anyhow::Error> {
+        let resp = self.http_client_impl(req.try_into()?).await?;
+
+        let mut builder = http::Response::builder().status(resp.status());
+
+        #[cfg(not(target_arch = "wasm32"))] {
+            builder = builder.version(resp.version());
+        }
+
+        for (name, value) in resp.headers().iter() {
+            builder = builder.header(name, value);
+        }
+
+        return Ok(builder.body(resp.bytes().await?.to_vec())?);
+    }
+
+    async fn http_client_impl(&self, req: Request) -> Result<Response, anyhow::Error> {
+        let s = self;
+        let dpop_key = get_dpop_key(&s.state).await?;
+
+        let nonce: Option<String> = s.session.get(DPOP_NONCE_KEY).await?;
+
+        let mut retried = false;
+        loop {
+            let mut req = req.try_clone().ok_or_else(|| anyhow!("Cannot use DPoP wrapper on streamed request body"))?;
+            let url = req.url().clone();
+            if self.send_dpop {
+                req.headers_mut().insert(
+                    "DPoP", HeaderValue::from_str(
+                        &dpop_key.proof("POST", &url.to_string(), None, nonce.as_ref().map(|s| s.as_str()))?
+                    )?
+                );
+            }
+            let should_send_auth = self.send_auth && {
+                // Only send auth if the target endpoint matches the user's PDS
+                let pds: Option<String> = self.session.get(PDS_KEY).await?;
+                let url = req.url();
+                // is there a better way to do this?
+                match pds {
+                    Some(pds) => url.as_str().starts_with(&pds),
+                    _ => false
+                }
+            };
+            if should_send_auth {
+                let access_token: Option<AccessToken> = self.session.get(ACCESS_TOKEN_KEY).await?;
+                if let Some(token) = access_token {
+                    req.headers_mut().insert(
+                        AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {}", token.secret()))?
+                    );
+                }
+            }
+            // TODO: insert auth key if necessary
+            let resp = (&s.client).execute(req).await?;
+            let old_nonce = nonce.clone();
+            let nonce = resp.headers().get("DPoP-Nonce");
+            if let Some(nonce) = nonce {
+                self.session.insert(DPOP_NONCE_KEY, nonce.to_str()?).await?;
+            }
+            if !retried && resp.status() == StatusCode::UNAUTHORIZED {
+                let auth_header = resp.headers().get(WWW_AUTHENTICATE);
+                let mut retry = false;
+                if nonce != None && old_nonce != match nonce {
+                    Some(nonce) => Some(nonce.to_str()?.to_owned()),
+                    None => None
+                } {
+                    retry = true;
+                }
+                let should_try_refresh = should_send_auth && if let Some(auth_header) = auth_header {
+                    auth_header.to_str()?.to_lowercase() != "dpop"
+                } else { true };
+                if should_try_refresh {
+                    let pds: Option<String> = self.session.get(PDS_KEY).await?;
+                    let refresh_token: Option<RefreshToken> = self.session.get(REFRESH_TOKEN_KEY).await?;
+                    match (pds, refresh_token) {
+                        (Some(pds), Some(refresh_token)) => {
+                            let auth_server = auth_server_for(&pds).await?;
+
+                            // TODO: do this properly!!
+                            let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(HashMap::from([
+                                ("redirect_uri", "http://127.0.0.1:8632/auth/callback")
+                            ]))?);
+
+                            let client = BasicClient::new(ClientId::new(client_id))
+                                .set_token_uri(TokenUrl::new(auth_server.token_endpoint.to_string())?);
+                            let token_result = client.exchange_refresh_token(&refresh_token)
+                                .request_async(self).await?;
+                            match token_result.refresh_token() {
+                                Some(refresh_token) => self.session.insert(REFRESH_TOKEN_KEY, refresh_token.to_owned()).await?,
+                                _ => {}
+                            }
+                            self.session.insert(ACCESS_TOKEN_KEY, token_result.access_token().to_owned()).await?;
+                            retry = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if retry {
+                    retried = true;
+                    continue;
+                }
+            }
+            return Ok(resp);
+        }
+    }
+
+    pub fn get<U: IntoUrl>(&self, url: U) -> WrappedRequestBuilder {
+        self.request(Method::GET, url)
+    }
+
+    pub fn post<U: IntoUrl>(&self, url: U) -> WrappedRequestBuilder {
+        self.request(Method::POST, url)
+    }
+
+    pub fn put<U: IntoUrl>(&self, url: U) -> WrappedRequestBuilder {
+        self.request(Method::PUT, url)
+    }
+
+    pub fn patch<U: IntoUrl>(&self, url: U) -> WrappedRequestBuilder {
+        self.request(Method::PATCH, url)
+    }
+
+    pub fn delete<U: IntoUrl>(&self, url: U) -> WrappedRequestBuilder {
+        self.request(Method::DELETE, url)
+    }
+
+    pub fn head<U: IntoUrl>(&self, url: U) -> WrappedRequestBuilder {
+        self.request(Method::HEAD, url)
+    }
+
+    pub fn request<U: IntoUrl>(&self, method: Method, url: U) -> WrappedRequestBuilder {
+        WrappedRequestBuilder {
+            client: self.clone(),
+            delegate: self.client.request(method, url)
+        }
+    }
+
+    pub(crate) fn execute(
+        &self,
+        request: Request,
+    ) -> impl Future<Output = Result<Response, crate::Error>> {
+        async {
+            Ok(self.http_client_impl(request).await?)
+        }
+    }
+}
+
+#[debug_handler]
+pub(crate) async fn authorize(origin: Origin, session: Session, Query(auth_request): Query<AuthRequest>, state: State<Arc<AppState>>) -> Result<impl IntoResponse, Error> {
+    let dev = state.dev;
+    let handle_or_did = auth_request.auth_as;
+
+    let _: Option<Value> = session.remove(ACCESS_TOKEN_KEY).await?;
+    let _: Option<Value> = session.remove(REFRESH_TOKEN_KEY).await?;
+
+    let mut resolver = IdResolver::new(IdentityResolverOpts {
+        plc_url: None,
+        did_cache: None,
+        timeout: None,
+        backup_nameservers: None,
+    });
+
+    let did = if handle_or_did.starts_with("did:") { handle_or_did } else {
+        resolver.handle
+            .resolve(&handle_or_did)
+            .await?
+            .ok_or_else(|| Error::Status(StatusCode::BAD_REQUEST))?
+    };
+
+    let atproto_data = resolver.did.resolve_no_cache(&did).await?
+        .ok_or_else(|| Error::Status(StatusCode::BAD_REQUEST))?;
+
+    let pds = atproto_data.service.unwrap_or(vec![])
+        .into_iter()
+        .find(|s| s.id == "#atproto_pds" && s.r#type == "AtprotoPersonalDataServer")
+        .map(|s| s.service_endpoint)
+        .ok_or_else(|| Error::Status(StatusCode::BAD_REQUEST))?;
+
+    let auth_server = auth_server_for(&pds).await?;
+
+    session.insert(PDS_KEY, pds).await?;
+
+    let root_uri = format!("{}://{}", origin.proto, origin.host);
+
+    let redirect_uri = format!("{}/auth/callback", root_uri);
+    let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(HashMap::from([
+        ("redirect_uri", &redirect_uri)
+    ]))?);
+
+    let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
+
+    session.insert(PKCE_VERIFIER_KEY, pkce_verifier).await?;
+
+    // Only watch, as we shouldn't be sending a DPoP key for a not-logged-in user
+    let http_client = DPoPClient::new(Client::new(), session.clone(), state).no_dpop();
+
+    let csrf_token = CsrfToken::new_random();
+    let request_uri: PushAuthorization = http_client.post(auth_server.pushed_authorization_request_endpoint.clone())
+        .form(&[
+            ("response_type", "code"),
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("scope", "atproto"),
+            ("state", csrf_token.secret()),
+            ("code_challenge", pkce_challenge.as_str()),
+            ("code_challenge_method", "S256"),
+        ]).send().await?.error_for_status()?.json().await?;
+
+    let client = BasicClient::new(ClientId::new(client_id))
+        .set_auth_uri(AuthUrl::new(auth_server.authorization_endpoint.to_string())?)
+        .set_token_uri(TokenUrl::new(auth_server.token_endpoint.to_string())?)
+        // Set the URL the user will be redirected to after the authorization process.
+        .set_redirect_uri(RedirectUrl::new(redirect_uri)?);
+
+    let (auth_url, _) = client
+        .authorize_url(|| csrf_token.clone())
+        .add_extra_param("request_uri", request_uri.request_uri.as_str())
+        .url();
+
+    session.insert(CSRF_TOKEN_KEY, csrf_token).await?;
+
+    Ok(Redirect::to(auth_url.as_str()))
+}
+
+async fn auth_server_for(pds: &str) -> Result<OAuthAuthorizationServer, anyhow::Error> {
+    let protected: OAuthProtectedResource = reqwest::get(format!("{}{}", pds, OAUTH_PROTECTED_RESOURCE))
+        .await?.error_for_status()?.json().await?;
+    Ok(reqwest::get(format!("{}{}", protected.authorization_servers[0], OAUTH_AUTHORIZATION_SERVER))
+        .await?.error_for_status()?.json().await?)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Callback {
+    state: CsrfToken,
+    code: String
+}
+
+#[debug_handler]
+pub(crate) async fn callback(origin: Origin, Query(callback): Query<Callback>, session: Session, state: State<Arc<AppState>>) -> Result<impl IntoResponse, Error> {
+    let expected_state: Option<CsrfToken> = session.remove(CSRF_TOKEN_KEY).await?;
+    let found_state = Some(callback.state.into_secret());
+    let expected_state = expected_state.map(|t| t.into_secret());
+    if expected_state != found_state {
+        return Err(Error::Status(StatusCode::BAD_REQUEST));
+    }
+    let pkce_verifier: PkceCodeVerifier = session.remove(PKCE_VERIFIER_KEY).await?.ok_or(Error::Status(StatusCode::BAD_REQUEST))?;
+    let pds: Url = session.get(PDS_KEY).await?.ok_or(Error::Status(StatusCode::BAD_REQUEST))?;
+
+    let auth_server = auth_server_for(pds.as_str()).await?;
+
+    // TODO: reduplicate
+    let root_uri = format!("{}://{}", origin.proto, origin.host);
+
+    let redirect_uri = format!("{}/auth/callback", root_uri);
+    let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(HashMap::from([
+        ("redirect_uri", &redirect_uri)
+    ]))?);
+
+    let client = BasicClient::new(ClientId::new(client_id))
+        .set_auth_uri(AuthUrl::new(auth_server.authorization_endpoint.to_string())?)
+        .set_token_uri(TokenUrl::new(auth_server.token_endpoint.to_string())?)
+        // Set the URL the user will be redirected to after the authorization process.
+        .set_redirect_uri(RedirectUrl::new(redirect_uri)?);
+
+    let http_client = DPoPClient::new(Client::new(), session.clone(), state.clone()).no_auth();
+
+    let token_result = client
+        .exchange_code(AuthorizationCode::new(callback.code))
+        .set_pkce_verifier(pkce_verifier)
+        .request_async(&http_client)
+        .await?;
+
+    match token_result.refresh_token() {
+        Some(refresh_token) => session.insert(REFRESH_TOKEN_KEY, refresh_token.to_owned()).await?,
+        _ => {}
+    }
+    session.insert(ACCESS_TOKEN_KEY, token_result.access_token().to_owned()).await?;
+
+    Ok(Redirect::to(&root_uri))
+}
+
+#[derive(Debug, Serialize)]
+struct OAuthClientMetadata {
+    client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_name: Option<String>,
+    grant_types: Vec<String>,
+    scope: String,
+    response_types: Vec<String>,
+    redirect_uris: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_endpoint_auth_method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_endpoint_auth_signing_alg: Option<String>,
+    dpop_bound_access_tokens: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jwks: Option<Value>
+}
+
+pub(crate) async fn client_metadata(origin: Origin) -> Result<Json<OAuthClientMetadata>, Error> {
+    Err(anyhow!("Not yet implemented"))?
+}
