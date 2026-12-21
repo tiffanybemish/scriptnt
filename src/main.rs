@@ -3,12 +3,13 @@ use std::{collections::HashSet, env, fmt::{Display, Formatter}, str::FromStr, sy
 use anyhow::anyhow;
 use axum::{Router, ServiceExt, http::StatusCode, response::{IntoResponse, Response}, routing::get};
 use log::{LevelFilter, error, info, warn};
+use rsky_identity::{IdResolver, types::IdentityResolverOpts};
 use sqlx::{Pool, Sqlite, migrate, sqlite::{SqliteConnectOptions, SqlitePoolOptions}};
 use tokio::{signal, task::AbortHandle};
 use tower_sessions::{ExpiredDeletion, Expiry, SessionManagerLayer, cookie::{SameSite, time::SignedDuration}};
 use tower_sessions_sqlx_store::SqliteStore;
 
-use crate::{patterns::RecordUri, style::MAIN_STYLE};
+use crate::{patterns::{FragmentDID, RecordUri}, style::MAIN_STYLE};
 
 mod utils;
 mod style;
@@ -26,7 +27,8 @@ pub(crate) struct AppOrigin {
 
 #[derive(Debug)]
 pub(crate) struct AtProtoDefaults {
-    appview: String,
+    appview_endpoint: String,
+    appview_did: FragmentDID,
     default_feed: RecordUri
 }
 
@@ -86,18 +88,34 @@ async fn main() -> Result<(), Error> {
 
     let preferred_origin = permitted_origins_list.first().ok_or(anyhow!("At least one permitted origin must be provided"))?;
 
+    let appview_service: FragmentDID = FragmentDID::try_from(env::var_os("SCRIPTNT_DEFAULT_APPVIEW").unwrap_or("did:web:api.bsky.app#bsky_appview".to_owned().into()).to_str().ok_or_else(|| anyhow!("SCRIPTNT_DEFAULT_APPVIEW was not a string"))?)?;
+    // TODO: share resolver?
+    let resolver = IdResolver::new(IdentityResolverOpts {
+        plc_url: None,
+        did_cache: None,
+        timeout: None,
+        backup_nameservers: None,
+    });
+    let did_doc = resolver.did.resolve_no_cache(&appview_service.did.did).await?
+        .ok_or_else(|| anyhow!("Could not resolve did for service: {}", appview_service))?;
+    let service_endpoint = did_doc.service.unwrap_or(vec![])
+        .into_iter()
+        .find(|s| s.id == format!("#{}", appview_service.fragment))
+        .map(|s| s.service_endpoint)
+        .ok_or_else(|| anyhow!("No service with requested fragment: {}", appview_service))?;
     let mut state = AppState {
         origin: AppOrigin { port, permitted_origins },
         atproto_defaults: AtProtoDefaults {
-            appview: env::var_os("SCRIPTNT_DEFAULT_APPVIEW").unwrap_or("https://api.bsky.app".to_owned().into()).to_str().ok_or_else(|| anyhow!("SCRIPTNT_DEFAULT_APPVIEW was not a string"))?.to_owned(),
+            appview_did: appview_service,
+            appview_endpoint: service_endpoint,
             default_feed: RecordUri::try_from(env::var_os("SCRIPTNT_DEFAULT_FEED").unwrap_or("at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot".to_owned().into()).to_str().ok_or_else(|| anyhow!("SCRIPTNT_DEFAULT_FEED was not a string"))?)?
         },
         dev: dev,
         db: sqlite_pool
     };
 
-    if state.atproto_defaults.appview.ends_with('/') {
-        state.atproto_defaults.appview.pop();
+    if state.atproto_defaults.appview_endpoint.ends_with('/') {
+        state.atproto_defaults.appview_endpoint.pop();
     }
 
     let deletion_task = tokio::task::spawn(

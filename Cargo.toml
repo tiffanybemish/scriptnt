@@ -21,7 +21,7 @@ oauth-dpop = { version = "0.2.0", features = ["oauth2"] }
 oauth2 = "5.0.0"
 pastey = "0.2.3"
 regex = "1.13.2"
-reqwest = { version = "0.13.5", features = ["form", "json"] }
+reqwest = { version = "0.13.5", features = ["form", "json", "query"] }
 rsky-identity = "0.4.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

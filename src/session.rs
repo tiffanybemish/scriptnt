@@ -1,7 +1,7 @@
-use std::{collections::HashMap, fmt::Display, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::{BTreeMap, HashMap}, fmt::Display, pin::Pin, sync::Arc, time::Duration};
 
 use anyhow::anyhow;
-use axum::{Json, debug_handler, extract::{Query, State}, response::{IntoResponse, Redirect}};
+use axum::{Json, debug_handler, extract::{FromRequestParts, Query, State}, response::{IntoResponse, Redirect}};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Version, header::{AUTHORIZATION, WWW_AUTHENTICATE}};
 use oauth_dpop::DpopKey;
 use oauth2::{AccessToken, AsyncHttpClient, AuthUrl, AuthorizationCode, ClientId, CsrfToken, HttpRequest, HttpResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, TokenResponse, TokenUrl, basic::BasicClient};
@@ -46,7 +46,7 @@ struct PushAuthorization {
     request_uri: Url,
 }
 
-async fn get_dpop_key(state: &State<Arc<AppState>>) -> Result<&DpopKey, anyhow::Error> {
+async fn get_dpop_key(state: &Arc<AppState>) -> Result<&DpopKey, anyhow::Error> {
     static DPOP_KEY: OnceCell<DpopKey> = OnceCell::const_new();
     let dpop_key: Result<&DpopKey, anyhow::Error> = DPOP_KEY.get_or_try_init(async || {
         let dpop_key: Option<DpopKey> = sqlx::query_scalar("SELECT dpop_key FROM dpop_key WHERE id = 1;")
@@ -119,7 +119,7 @@ impl WrappedRequestBuilder {
         };
         timeout(timeout: Duration);
         //multipart(multipart: reqwest::multipart::Form);
-        //query<T>(query: &T) where { T: Serialize + ?Sized };
+        query<T>(query: &T) where { T: Serialize + ?Sized };
         version(version: Version);
         form<T>(form: &T) where { T: Serialize + ?Sized };
         json<T>(json: &T) where { T: Serialize + ?Sized };
@@ -148,7 +148,7 @@ impl WrappedRequestBuilder {
 pub(crate) struct DPoPClient {
     client: reqwest::Client,
     session: Session,
-    state: State<Arc<AppState>>,
+    state: Arc<AppState>,
     send_dpop: bool,
     send_auth: bool
 }
@@ -167,7 +167,7 @@ impl <'a> AsyncHttpClient<'a> for DPoPClient {
 }
 
 impl DPoPClient {
-    pub fn new(client: reqwest::Client, session: Session, state: State<Arc<AppState>>) -> DPoPClient {
+    pub fn new(client: reqwest::Client, session: Session, state: Arc<AppState>) -> DPoPClient {
         DPoPClient {
             client, session, state,
             send_dpop: true,
@@ -220,13 +220,6 @@ impl DPoPClient {
         loop {
             let mut req = req.try_clone().ok_or_else(|| anyhow!("Cannot use DPoP wrapper on streamed request body"))?;
             let url = req.url().clone();
-            if self.send_dpop {
-                req.headers_mut().insert(
-                    "DPoP", HeaderValue::from_str(
-                        &dpop_key.proof("POST", &url.to_string(), None, nonce.as_ref().map(|s| s.as_str()))?
-                    )?
-                );
-            }
             let should_send_auth = self.send_auth && {
                 // Only send auth if the target endpoint matches the user's PDS
                 let pds: Option<String> = self.session.get(PDS_KEY).await?;
@@ -237,57 +230,103 @@ impl DPoPClient {
                     _ => false
                 }
             };
-            if should_send_auth {
-                let access_token: Option<AccessToken> = self.session.get(ACCESS_TOKEN_KEY).await?;
-                if let Some(token) = access_token {
-                    req.headers_mut().insert(
-                        AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {}", token.secret()))?
-                    );
-                }
+            let access_token: Option<AccessToken> = if should_send_auth {
+                self.session.get(ACCESS_TOKEN_KEY).await?
+            } else {
+                None
+            };
+            if self.send_dpop {
+                let method = req.method().clone();
+                req.headers_mut().insert(
+                    "DPoP", HeaderValue::from_str(
+                        &dpop_key.proof(method.as_str(), &url.to_string(), access_token.as_ref().map(|t| t.secret().as_str()), nonce.as_ref().map(|s| s.as_str()))?
+                    )?
+                );
+            }
+            if should_send_auth && let Some(token) = access_token {
+                req.headers_mut().insert(
+                    AUTHORIZATION, HeaderValue::from_str(
+                        &format!("DPoP {}", token.secret())
+                    )?
+                );
             }
             // TODO: insert auth key if necessary
-            let resp = (&s.client).execute(req).await?;
+            let mut resp = (&s.client).execute(req).await?;
             let old_nonce = nonce.clone();
             let nonce = resp.headers().get("DPoP-Nonce");
             if let Some(nonce) = nonce {
                 self.session.insert(DPOP_NONCE_KEY, nonce.to_str()?).await?;
             }
-            if !retried && resp.status() == StatusCode::UNAUTHORIZED {
-                let auth_header = resp.headers().get(WWW_AUTHENTICATE);
+            if !retried {
+                let mut should_try_refresh = false;
                 let mut retry = false;
-                if nonce != None && old_nonce != match nonce {
-                    Some(nonce) => Some(nonce.to_str()?.to_owned()),
-                    None => None
-                } {
-                    retry = true;
+                if resp.status() == StatusCode::UNAUTHORIZED {
+                    let auth_header = resp.headers().get(WWW_AUTHENTICATE);
+                    if nonce != None && old_nonce != match nonce {
+                        Some(nonce) => Some(nonce.to_str()?.to_owned()),
+                        None => None
+                    } {
+                        retry = true;
+                    }
+                    should_try_refresh = should_send_auth && if let Some(auth_header) = auth_header {
+                        auth_header.to_str()?.to_lowercase() != "dpop"
+                    } else { true };
+                } else if resp.status() == StatusCode::BAD_REQUEST {
+                    let mut payload: Vec<u8> = match resp.content_length() {
+                        Some(s) => Vec::with_capacity(s as usize),
+                        None => Vec::new()
+                    };
+                    while let Some(chunk) = resp.chunk().await? {
+                        payload.append(&mut chunk.to_vec());
+                    }
+                    let payload: Result<Value, _> = serde_json::from_slice(&payload);
+                    if let Ok(payload) = payload {
+                        if let Some(Value::String(s)) = payload.get("error") {
+                            if s == "ExpiredToken" {
+                                should_try_refresh = true;
+                            }
+                        }
+                    }
                 }
-                let should_try_refresh = should_send_auth && if let Some(auth_header) = auth_header {
-                    auth_header.to_str()?.to_lowercase() != "dpop"
-                } else { true };
                 if should_try_refresh {
-                    let pds: Option<String> = self.session.get(PDS_KEY).await?;
-                    let refresh_token: Option<RefreshToken> = self.session.get(REFRESH_TOKEN_KEY).await?;
-                    match (pds, refresh_token) {
-                        (Some(pds), Some(refresh_token)) => {
-                            let auth_server = auth_server_for(&pds).await?;
+                    if should_send_auth {
+                        let result: Result<_, anyhow::Error> = (async || {
+                            let pds: Option<String> = self.session.get(PDS_KEY).await?;
+                            let refresh_token: Option<RefreshToken> = self.session.get(REFRESH_TOKEN_KEY).await?;
+                            match (pds, refresh_token) {
+                                (Some(pds), Some(refresh_token)) => {
+                                    let auth_server = auth_server_for(&pds).await?;
 
-                            // TODO: do this properly!!
-                            let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(HashMap::from([
-                                ("redirect_uri", "http://127.0.0.1:8632/auth/callback")
-                            ]))?);
+                                    // TODO: do this properly!!
+                                    let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(BTreeMap::from([
+                                        ("redirect_uri", "http://127.0.0.1:8632/auth/callback"),
+                                        ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(BTreeMap::from([
+                                            ("aud", &self.state.atproto_defaults.appview_did)
+                                        ]))?)),
+                                    ]))?);
 
-                            let client = BasicClient::new(ClientId::new(client_id))
-                                .set_token_uri(TokenUrl::new(auth_server.token_endpoint.to_string())?);
-                            let token_result = client.exchange_refresh_token(&refresh_token)
-                                .request_async(self).await?;
-                            match token_result.refresh_token() {
-                                Some(refresh_token) => self.session.insert(REFRESH_TOKEN_KEY, refresh_token.to_owned()).await?,
+                                    let client = BasicClient::new(ClientId::new(client_id))
+                                        .set_token_uri(TokenUrl::new(auth_server.token_endpoint.to_string())?);
+                                    let token_result = client.exchange_refresh_token(&refresh_token)
+                                        .request_async(&self.clone().no_auth()).await?;
+                                    match token_result.refresh_token() {
+                                        Some(refresh_token) => self.session.insert(REFRESH_TOKEN_KEY, refresh_token.to_owned()).await?,
+                                        _ => {}
+                                    }
+                                    self.session.insert(ACCESS_TOKEN_KEY, token_result.access_token().to_owned()).await?;
+                                    retry = true;
+                                }
                                 _ => {}
                             }
-                            self.session.insert(ACCESS_TOKEN_KEY, token_result.access_token().to_owned()).await?;
-                            retry = true;
+                            Ok(())
+                        })().await;
+                        match result {
+                            Err(e) => {
+                                clear_session(&self.session).await?;
+                                return Err(e);
+                            },
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
                 if retry {
@@ -330,6 +369,36 @@ impl DPoPClient {
         }
     }
 
+    pub async fn xrpc_query(&self, endpoint: &str) -> Result<WrappedRequestBuilder, anyhow::Error> {
+        let pds = self.session.get(PDS_KEY).await?;
+        let pds_or_fallback = pds.as_ref().unwrap_or(&self.state.atproto_defaults.appview_endpoint);
+        let endpoint = if endpoint.starts_with("/") {
+            &endpoint[1..]
+        } else {
+            endpoint
+        };
+        let mut wrapped = self.get(format!("{}/{}", pds_or_fallback, endpoint));
+        if let Some(_) = pds {
+            wrapped = wrapped.header("Atproto-Proxy", &self.state.atproto_defaults.appview_did.to_string());
+        }
+        Ok(wrapped)
+    }
+
+    pub async fn xrpc_procedure(&self, endpoint: &str) -> Result<WrappedRequestBuilder, anyhow::Error> {
+        let pds = self.session.get(PDS_KEY).await?;
+        let pds_or_fallback = pds.as_ref().unwrap_or(&self.state.atproto_defaults.appview_endpoint);
+        let endpoint = if endpoint.starts_with("/") {
+            &endpoint[1..]
+        } else {
+            endpoint
+        };
+        let mut wrapped = self.post(format!("{}/{}", pds_or_fallback, endpoint));
+        if let Some(_) = pds {
+            wrapped = wrapped.header("Atproto-Proxy", &self.state.atproto_defaults.appview_did.to_string());
+        }
+        Ok(wrapped)
+    }
+
     pub(crate) fn execute(
         &self,
         request: Request,
@@ -340,14 +409,35 @@ impl DPoPClient {
     }
 }
 
+impl FromRequestParts<Arc<AppState>> for DPoPClient {
+    type Rejection = Error;
+
+    async fn from_request_parts(
+        parts: &mut http::request::Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let session: Session = Session::from_request_parts(parts, state).await.map_err(|(s,m)| {
+            Error::StatusWithInternalMessage(s, anyhow!(m))
+        })?;
+        Ok(DPoPClient::new(Client::new(), session, state.clone()))
+    }
+}
+
+async fn clear_session(session: &Session) -> Result<(), anyhow::Error> {
+    if None != session.id() {
+        session.flush().await?;
+    }
+    Ok(())
+}
+
 #[debug_handler]
 pub(crate) async fn authorize(origin: Origin, session: Session, Query(auth_request): Query<AuthRequest>, state: State<Arc<AppState>>) -> Result<impl IntoResponse, Error> {
     let dev = state.dev;
     let handle_or_did = auth_request.auth_as;
 
-    let _: Option<Value> = session.remove(ACCESS_TOKEN_KEY).await?;
-    let _: Option<Value> = session.remove(REFRESH_TOKEN_KEY).await?;
+    clear_session(&session).await?;
 
+    // TODO: share this resolver's cache?
     let mut resolver = IdResolver::new(IdentityResolverOpts {
         plc_url: None,
         did_cache: None,
@@ -378,8 +468,11 @@ pub(crate) async fn authorize(origin: Origin, session: Session, Query(auth_reque
     let root_uri = format!("{}://{}", origin.proto, origin.host);
 
     let redirect_uri = format!("{}/auth/callback", root_uri);
-    let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(HashMap::from([
-        ("redirect_uri", &redirect_uri)
+    let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(BTreeMap::from([
+        ("redirect_uri", &redirect_uri),
+        ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(BTreeMap::from([
+            ("aud", &state.atproto_defaults.appview_did)
+        ]))?)),
     ]))?);
 
     let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
@@ -387,7 +480,7 @@ pub(crate) async fn authorize(origin: Origin, session: Session, Query(auth_reque
     session.insert(PKCE_VERIFIER_KEY, pkce_verifier).await?;
 
     // Only watch, as we shouldn't be sending a DPoP key for a not-logged-in user
-    let http_client = DPoPClient::new(Client::new(), session.clone(), state).no_dpop();
+    let http_client = DPoPClient::new(Client::new(), session.clone(), state.0.clone()).no_dpop();
 
     let csrf_token = CsrfToken::new_random();
     let request_uri: PushAuthorization = http_client.post(auth_server.pushed_authorization_request_endpoint.clone())
@@ -395,7 +488,9 @@ pub(crate) async fn authorize(origin: Origin, session: Session, Query(auth_reque
             ("response_type", "code"),
             ("client_id", client_id.as_str()),
             ("redirect_uri", redirect_uri.as_str()),
-            ("scope", "atproto"),
+            ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(HashMap::from([
+                ("aud", &state.atproto_defaults.appview_did)
+            ]))?)),
             ("state", csrf_token.secret()),
             ("code_challenge", pkce_challenge.as_str()),
             ("code_challenge_method", "S256"),
@@ -447,8 +542,11 @@ pub(crate) async fn callback(origin: Origin, Query(callback): Query<Callback>, s
     let root_uri = format!("{}://{}", origin.proto, origin.host);
 
     let redirect_uri = format!("{}/auth/callback", root_uri);
-    let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(HashMap::from([
-        ("redirect_uri", &redirect_uri)
+    let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(BTreeMap::from([
+        ("redirect_uri", &redirect_uri),
+        ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(BTreeMap::from([
+            ("aud", &state.atproto_defaults.appview_did)
+        ]))?)),
     ]))?);
 
     let client = BasicClient::new(ClientId::new(client_id))
@@ -457,7 +555,7 @@ pub(crate) async fn callback(origin: Origin, Query(callback): Query<Callback>, s
         // Set the URL the user will be redirected to after the authorization process.
         .set_redirect_uri(RedirectUrl::new(redirect_uri)?);
 
-    let http_client = DPoPClient::new(Client::new(), session.clone(), state.clone()).no_auth();
+    let http_client = DPoPClient::new(Client::new(), session.clone(), state.0.clone()).no_auth();
 
     let token_result = client
         .exchange_code(AuthorizationCode::new(callback.code))

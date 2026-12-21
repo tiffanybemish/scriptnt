@@ -158,6 +158,15 @@ serde_pattern! {
 }
 
 serde_pattern! {
+    (r"(?<did>did:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-])#(?<fragment>[a-zA-Z0-9_-]+)", "{}#{}") =>
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct FragmentDID {
+        pub(crate) did: DID,
+        pub(crate) fragment: String
+    }
+}
+
+serde_pattern! {
     (r"at:\/\/(?<did>[^/]+)\/(?<collection>[^/]+)\/(?<rkey>[^/]+)", "at://{}/{}/{}") =>
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct RecordUri {

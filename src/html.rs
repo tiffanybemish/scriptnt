@@ -8,7 +8,7 @@ use maud::{DOCTYPE, Html as PreEscaped, html};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{DID, RecordUri, TID}, style::MAIN_STYLE, utils::{Origin, format_duration}};
+use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{DID, RecordUri, TID}, session::DPoPClient, style::MAIN_STYLE, utils::{Origin, format_duration}};
 
 #[derive(Debug, Clone)]
 pub(crate) struct PostFacade {
@@ -141,16 +141,14 @@ struct XrpcGetFeed {
 const DEFAULT_PAGE_LIMIT: u32 = 30;
 
 #[axum::debug_handler]
-pub async fn feed(origin: Origin, state: State<Arc<AppState>>, Query(query): Query<ShowFeed>) -> Result<Html<String>, Error> {
+pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>>, Query(query): Query<ShowFeed>) -> Result<Html<String>, Error> {
     let feed = query.feed.as_ref().unwrap_or(&state.atproto_defaults.default_feed);
 
-    let target = format!("{}/xrpc/app.bsky.feed.getFeed?{}", state.atproto_defaults.appview, serde_urlencoded::to_string(XrpcGetFeed {
+    let result: bsky::AppBskyFeedGetFeed = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getFeed").await?.query(&XrpcGetFeed {
         feed: feed.to_owned(),
         cursor: query.cursor,
         limit: Some(DEFAULT_PAGE_LIMIT)
-    })?);
-
-    let result: bsky::AppBskyFeedGetFeed = serde_json::from_slice(&reqwest::get(target).await?.error_for_status()?.bytes().await?)?;
+    }).send().await?.error_for_status()?.bytes().await?)?;
 
     let mut post_list = vec![];
     for post in result.feed {
@@ -183,20 +181,20 @@ struct XrpcGetPostThread {
 }
 
 #[axum::debug_handler]
-pub async fn post(origin: Origin, state: State<Arc<AppState>>, Path((author, rkey)): Path<(DID, TID)>) -> Result<Html<String>, Error> {
+pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, Path((author, rkey)): Path<(DID, TID)>) -> Result<Html<String>, Error> {
     // TODO: handle handles
 
-    let target = format!("{}/xrpc/app.bsky.feed.getPostThread?{}", state.atproto_defaults.appview, serde_urlencoded::to_string(XrpcGetPostThread {
-        depth: Some(DEFAULT_COMMENT_DEPTH),
-        parent_height: Some(DEFAULT_PARENT_HEIGHT),
-        uri: RecordUri {
-            did: author,
-            collection: bsky::AppBskyFeedPost::nsid(),
-            rkey: rkey.into()
-        }
-    })?);
-
-    let result: bsky::AppBskyFeedGetPostThread = serde_json::from_slice(&reqwest::get(target).await?.error_for_status()?.bytes().await?)?;
+    let result: bsky::AppBskyFeedGetPostThread = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getPostThread").await?
+        .query(&XrpcGetPostThread {
+            depth: Some(DEFAULT_COMMENT_DEPTH),
+            parent_height: Some(DEFAULT_PARENT_HEIGHT),
+            uri: RecordUri {
+                did: author,
+                collection: bsky::AppBskyFeedPost::nsid(),
+                rkey: rkey.into()
+            }
+        }).send().await?.error_for_status()?.bytes().await?
+    )?;
 
     let mut post_list = vec![];
     match result.thread {
