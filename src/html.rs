@@ -1,14 +1,16 @@
 use std::{sync::Arc};
 
-use axum::{extract::{Path, Query, State}, response::Html};
+use axum::{extract::{OriginalUri, Path, Query, State}, response::Html};
 use format_num::format_num;
+use http::Uri;
 use icu::locale::{Locale};
 use jiff::{Timestamp, Unit, tz::{Offset, TimeZone}};
 use maud::{DOCTYPE, Html as PreEscaped, html};
 use serde::{Deserialize, Serialize};
+use tower_sessions::Session;
 use url::Url;
 
-use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{DID, RecordUri, TID}, session::DPoPClient, style::MAIN_STYLE, utils::{Origin, format_duration}};
+use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{DID, RecordUri, TID}, session::{DPoPClient, LogOutRequest, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
 
 #[derive(Debug, Clone)]
 pub(crate) struct PostFacade {
@@ -33,8 +35,8 @@ pub fn facade(post: bsky::PostView) -> Option<PostFacade> {
                 None
             } else {
                 Some(s.trim().to_owned())
-            }).unwrap_or_else(|| post.author.handle.clone()),
-            author_handle: post.author.handle,
+            }).unwrap_or_else(|| post.author.handle.handle.clone()),
+            author_handle: post.author.handle.handle,
             author_avatar: post.author.avatar,
             post_content: r.text,
             post_date: post.indexed_at,
@@ -48,7 +50,7 @@ pub fn facade(post: bsky::PostView) -> Option<PostFacade> {
     }
 }
 
-pub async fn posts(origin: Origin, posts: Vec<PostFacade>) -> Result<PreEscaped, Error> {
+pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped, Error> {
     let now = Timestamp::now();
 
     let root_uri = format!("{}://{}", origin.proto, origin.host);
@@ -70,8 +72,6 @@ pub async fn posts(origin: Origin, posts: Vec<PostFacade>) -> Result<PreEscaped,
                         a .post-author .post-author-link .p-author .h-card .u-url href=(format!("{}/profile/{}", root_uri, post.author_did)) {
                             @if let Some(uri) = post.author_avatar {
                                 img .post-author-avatar .u-logo width="42px" height="42px" src=(uri);
-                            } @else {
-                                img .post-author-avatar .u-logo width="42px" height="42px";
                             }
                             span .post-header-element .post-author-name .p-name {
                                 (post.author_display_name)
@@ -141,7 +141,7 @@ struct XrpcGetFeed {
 const DEFAULT_PAGE_LIMIT: u32 = 30;
 
 #[axum::debug_handler]
-pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>>, Query(query): Query<ShowFeed>) -> Result<Html<String>, Error> {
+pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>>, Query(query): Query<ShowFeed>, OriginalUri(uri): OriginalUri, session: Session) -> Result<Html<String>, Error> {
     let feed = query.feed.as_ref().unwrap_or(&state.atproto_defaults.default_feed);
 
     let result: bsky::AppBskyFeedGetFeed = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getFeed").await?.query(&XrpcGetFeed {
@@ -160,13 +160,13 @@ pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>
 
     let root_uri = format!("{}://{}", origin.proto, origin.host);
 
-    Ok(page(html! {
-        (posts(origin, post_list).await?)
+    Ok(page(client, &origin, html! {
+        (posts(&origin, post_list).await?)
         a .feed-more .own-row-center .simple-button href=(format!("{}?{}", root_uri, serde_urlencoded::to_string(ShowFeed {
             feed: Some(feed.clone()),
             cursor: result.cursor
         })?)) { "Load more" }
-    }).await)
+    }, uri, session).await?)
 }
 
 const DEFAULT_COMMENT_DEPTH: u32 = 5;
@@ -181,7 +181,7 @@ struct XrpcGetPostThread {
 }
 
 #[axum::debug_handler]
-pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, Path((author, rkey)): Path<(DID, TID)>) -> Result<Html<String>, Error> {
+pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, Path((author, rkey)): Path<(DID, TID)>, OriginalUri(uri): OriginalUri, session: Session) -> Result<Html<String>, Error> {
     // TODO: handle handles
 
     let result: bsky::AppBskyFeedGetPostThread = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getPostThread").await?
@@ -207,13 +207,18 @@ pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, P
         _ => {} // TODO: error handling
     } // TODO: rest of thread
 
-    Ok(page(html! {
-        (posts(origin, post_list).await?)
-    }).await)
+    Ok(page(client, &origin, html! {
+        (posts(&origin, post_list).await?)
+    }, uri, session).await?)
 }
 
-pub async fn page(content: PreEscaped) -> Html<String> {
-    Html(html! {
+#[derive(Debug, Serialize)]
+struct XrpcGetProfile {
+    actor: String,
+}
+
+pub async fn page(client: DPoPClient, origin: &Origin, content: PreEscaped, original_uri: Uri, session: Session) -> Result<Html<String>, Error> {
+    Ok(Html(html! {
         (DOCTYPE)
         html lang="en" {
             head {
@@ -221,12 +226,45 @@ pub async fn page(content: PreEscaped) -> Html<String> {
                 link rel="stylesheet" href=(format!("/style-{}.css", MAIN_STYLE.short()));
             }
             body {
-                header .before-view {}
+                header .before-view {
+                    .auth-status-view {
+                        @if let Some(did) = authed_did(session).await? {
+                            {({
+                                let result: bsky::AppBskyActorGetProfile = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.actor.getProfile").await?.query(&XrpcGetProfile {
+                                    actor: did.did
+                                }).send().await?.error_for_status()?.bytes().await?)?;
+                                // TODO: profile image
+                                html! {
+                                    @if let Some(uri) = result.0.avatar {
+                                        img src=(uri);
+                                    }
+                                    span .myself .shrink-when-necessary { (result.0.display_name.unwrap_or(result.0.handle.handle)) }
+                                }
+                            })}
+                            .spacer {}
+                            a .simple-button href=(format!("{}://{}/auth/logout?{}", origin.proto, origin.host, serde_urlencoded::to_string(LogOutRequest {
+                                from: Some(original_uri.path_and_query().map(|p| p.as_str()).unwrap_or_else(|| original_uri.path()).to_owned())
+                            })?)) {
+                                "Sign out"
+                            }
+                        } @else {
+                            .spacer {}
+                            button .simple-button command="toggle-popover" commandfor="sign-in-popover" {
+                                "Sign in"
+                            }
+                            dialog id="sign-in-popover" {
+                                // TODO: implement
+                                "Sign in here! (TODO)"
+                            }
+                        }
+                    }
+                    .spacer {}
+                }
                 main .main-view {
                     (content)
                 }
                 footer .after-view {}
             }
         }
-    }.into_string())
+    }.into_string()))
 }

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use crate::patterns::{CID, DID, NSID, RecordUri};
+use crate::patterns::{CID, DID, Handle, NSID, RecordUri};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -59,7 +59,7 @@ pub struct PostView {
 #[serde(rename_all = "camelCase")]
 pub struct ProfileViewBasic {
     pub did: DID,
-    pub handle: String,
+    pub handle: Handle,
     // kind: ,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<Url>,
@@ -72,6 +72,23 @@ pub struct ProfileViewBasic {
     pub display_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_disabled: Option<bool>,
+    // verification: ,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileViewDetailed {
+    pub did: DID,
+    pub handle: Handle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<Url>,
+    // labels: ,
+    // viewer: ,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<Timestamp>,
+    // associated: ,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     // verification: ,
 }
 

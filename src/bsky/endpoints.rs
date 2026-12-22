@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::bsky;
+use crate::{bsky::{self, ProfileViewBasic}, patterns::{DID, Handle}};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -9,6 +9,10 @@ pub struct AppBskyFeedGetFeed {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AppBskyActorGetProfile(pub ProfileViewBasic);
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]

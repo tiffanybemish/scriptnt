@@ -137,6 +137,7 @@ async fn main() -> Result<(), Error> {
         .route("/profile/{author}/post/{rkey}", get(html::post))
         .route("/auth", get(session::authorize))
         .route("/auth/callback", get(session::callback))
+        .route("/auth/logout", get(session::logout))
         .layer(session_layer)
         .with_state(state.clone());
 

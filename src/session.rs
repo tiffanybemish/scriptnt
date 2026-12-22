@@ -4,7 +4,7 @@ use anyhow::anyhow;
 use axum::{Json, debug_handler, extract::{FromRequestParts, Query, State}, response::{IntoResponse, Redirect}};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Version, header::{AUTHORIZATION, WWW_AUTHENTICATE}};
 use oauth_dpop::DpopKey;
-use oauth2::{AccessToken, AsyncHttpClient, AuthUrl, AuthorizationCode, ClientId, CsrfToken, HttpRequest, HttpResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, TokenResponse, TokenUrl, basic::BasicClient};
+use oauth2::{AccessToken, AsyncHttpClient, AuthUrl, AuthorizationCode, ClientId, CsrfToken, ExtraTokenFields, HttpRequest, HttpResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, RevocationUrl, TokenResponse, TokenUrl};
 use reqwest::{Body, Client, IntoUrl, Request, RequestBuilder, Response, StatusCode};
 use rsky_identity::{IdResolver, types::IdentityResolverOpts};
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use tokio::sync::OnceCell;
 use tower_sessions::Session;
 use url::Url;
 
-use crate::{AppState, Error, utils::Origin};
+use crate::{AppState, Error, patterns::DID, utils::Origin};
 
 const ACCESS_TOKEN_KEY: &str = "access";
 const REFRESH_TOKEN_KEY: &str = "refresh";
@@ -21,10 +21,20 @@ const PKCE_VERIFIER_KEY: &str = "pkce";
 const CSRF_TOKEN_KEY: &str = "csrf_token";
 const PDS_KEY: &str = "pds";
 const DPOP_NONCE_KEY: &str = "dpop_nonce";
+const PREVIOUS_PATH_KEY: &str = "previous_path";
+const USER_DID_KEY: &str = "user_did";
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct AuthRequest {
-    auth_as: String
+    pub(crate) auth_as: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) from: Option<String>
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct LogOutRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) from: Option<String>
 }
 
 const OAUTH_PROTECTED_RESOURCE: &str = "/.well-known/oauth-protected-resource";
@@ -38,7 +48,8 @@ const OAUTH_AUTHORIZATION_SERVER: &str = "/.well-known/oauth-authorization-serve
 struct OAuthAuthorizationServer {
     authorization_endpoint: Url,
     token_endpoint: Url,
-    pushed_authorization_request_endpoint: Url
+    pushed_authorization_request_endpoint: Url,
+    revocation_endpoint: Url
 }
 
 #[derive(Deserialize)]
@@ -214,14 +225,16 @@ impl DPoPClient {
         let s = self;
         let dpop_key = get_dpop_key(&s.state).await?;
 
-        let nonce: Option<String> = s.session.get(DPOP_NONCE_KEY).await?;
-
-        let mut retried = false;
+        let mut retried_dpop = false;
+        let mut retried_refresh = false;
         loop {
+            let nonce: Option<String> = s.session.get(DPOP_NONCE_KEY).await?;
+
             let mut req = req.try_clone().ok_or_else(|| anyhow!("Cannot use DPoP wrapper on streamed request body"))?;
             let url = req.url().clone();
             let should_send_auth = self.send_auth && {
                 // Only send auth if the target endpoint matches the user's PDS
+                // We send DPoP in other scenarios too (e.g., talking to auth server)
                 let pds: Option<String> = self.session.get(PDS_KEY).await?;
                 let url = req.url();
                 // is there a better way to do this?
@@ -250,27 +263,34 @@ impl DPoPClient {
                     )?
                 );
             }
-            // TODO: insert auth key if necessary
             let mut resp = (&s.client).execute(req).await?;
-            let old_nonce = nonce.clone();
             let nonce = resp.headers().get("DPoP-Nonce");
             if let Some(nonce) = nonce {
                 self.session.insert(DPOP_NONCE_KEY, nonce.to_str()?).await?;
             }
-            if !retried {
+            if !retried_dpop {
+                if resp.status() == StatusCode::UNAUTHORIZED {
+                    let auth_header = resp.headers().get(WWW_AUTHENTICATE);
+                    if let Some(auth_header) = auth_header {
+                        let auth_header = auth_header.to_str()?;
+                        if auth_header.to_lowercase() == "dpop" || auth_header.to_lowercase().starts_with("dpop ") {
+                            retried_dpop = true;
+                            continue;
+                        }
+                    }
+                } else if resp.status() == StatusCode::BAD_REQUEST {
+                    // Seems to be an edge case of the authorization server endpoints -- they send a no-body 400 on DPoP challenges?
+                    if let Some(_) = nonce {
+                        retried_dpop = true;
+                        continue;
+                    }
+                }
+            }
+            if !retried_refresh && should_send_auth {
                 let mut should_try_refresh = false;
                 let mut retry = false;
                 if resp.status() == StatusCode::UNAUTHORIZED {
-                    let auth_header = resp.headers().get(WWW_AUTHENTICATE);
-                    if nonce != None && old_nonce != match nonce {
-                        Some(nonce) => Some(nonce.to_str()?.to_owned()),
-                        None => None
-                    } {
-                        retry = true;
-                    }
-                    should_try_refresh = should_send_auth && if let Some(auth_header) = auth_header {
-                        auth_header.to_str()?.to_lowercase() != "dpop"
-                    } else { true };
+                    should_try_refresh = true;
                 } else if resp.status() == StatusCode::BAD_REQUEST {
                     let mut payload: Vec<u8> = match resp.content_length() {
                         Some(s) => Vec::with_capacity(s as usize),
@@ -289,48 +309,48 @@ impl DPoPClient {
                     }
                 }
                 if should_try_refresh {
-                    if should_send_auth {
-                        let result: Result<_, anyhow::Error> = (async || {
-                            let pds: Option<String> = self.session.get(PDS_KEY).await?;
-                            let refresh_token: Option<RefreshToken> = self.session.get(REFRESH_TOKEN_KEY).await?;
-                            match (pds, refresh_token) {
-                                (Some(pds), Some(refresh_token)) => {
-                                    let auth_server = auth_server_for(&pds).await?;
+                    let result: Result<_, anyhow::Error> = (async || {
+                        let pds: Option<String> = self.session.get(PDS_KEY).await?;
+                        let refresh_token: Option<RefreshToken> = self.session.get(REFRESH_TOKEN_KEY).await?;
+                        match (pds, refresh_token) {
+                            (Some(pds), Some(refresh_token)) => {
+                                let auth_server = auth_server_for(&pds).await?;
 
-                                    // TODO: do this properly!!
-                                    let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(BTreeMap::from([
-                                        ("redirect_uri", "http://127.0.0.1:8632/auth/callback"),
-                                        ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(BTreeMap::from([
-                                            ("aud", &self.state.atproto_defaults.appview_did)
-                                        ]))?)),
-                                    ]))?);
+                                // TODO: do this properly!!
+                                let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(BTreeMap::from([
+                                    ("redirect_uri", "http://127.0.0.1:8632/auth/callback"),
+                                    ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(BTreeMap::from([
+                                        ("aud", &self.state.atproto_defaults.appview_did)
+                                    ]))?)),
+                                ]))?);
 
-                                    let client = BasicClient::new(ClientId::new(client_id))
-                                        .set_token_uri(TokenUrl::new(auth_server.token_endpoint.to_string())?);
-                                    let token_result = client.exchange_refresh_token(&refresh_token)
-                                        .request_async(&self.clone().no_auth()).await?;
-                                    match token_result.refresh_token() {
-                                        Some(refresh_token) => self.session.insert(REFRESH_TOKEN_KEY, refresh_token.to_owned()).await?,
-                                        _ => {}
-                                    }
-                                    self.session.insert(ACCESS_TOKEN_KEY, token_result.access_token().to_owned()).await?;
-                                    retry = true;
+                                let client = AtProtoClient::new(ClientId::new(client_id))
+                                    .set_token_uri(TokenUrl::new(auth_server.token_endpoint.to_string())?);
+                                let no_auth_client = self.clone().no_auth();
+                                let token_result = client.exchange_refresh_token(&refresh_token)
+                                    .request_async(&no_auth_client).await?;
+                                match token_result.refresh_token() {
+                                    Some(refresh_token) => self.session.insert(REFRESH_TOKEN_KEY, refresh_token.to_owned()).await?,
+                                    _ => {}
                                 }
-                                _ => {}
+                                self.session.insert(ACCESS_TOKEN_KEY, token_result.access_token().to_owned()).await?;
+                                retry = true;
                             }
-                            Ok(())
-                        })().await;
-                        match result {
-                            Err(e) => {
-                                clear_session(&self.session).await?;
-                                return Err(e);
-                            },
                             _ => {}
                         }
+                        Ok(())
+                    })().await;
+                    match result {
+                        Err(e) => {
+                            clear_session(&self.session).await?;
+                            return Err(e);
+                        },
+                        _ => {}
                     }
                 }
                 if retry {
-                    retried = true;
+                    retried_refresh = true;
+                    retried_dpop = false;
                     continue;
                 }
             }
@@ -431,6 +451,65 @@ async fn clear_session(session: &Session) -> Result<(), anyhow::Error> {
 }
 
 #[debug_handler]
+pub(crate) async fn logout(dpop_client: DPoPClient, origin: Origin, session: Session, Query(logout_request): Query<LogOutRequest>, state: State<Arc<AppState>>) -> Result<impl IntoResponse, Error> {
+    let pds: Option<String> = session.get(PDS_KEY).await?;
+    let access_token: Option<AccessToken> = session.get(ACCESS_TOKEN_KEY).await?;
+    let refresh_token: Option<RefreshToken> = session.get(REFRESH_TOKEN_KEY).await?;
+    if let Some(pds) = pds && let Some(access) = access_token {
+        let auth_server = auth_server_for(&pds).await?;
+
+        // TODO: do this properly!!
+        let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(BTreeMap::from([
+            ("redirect_uri", "http://127.0.0.1:8632/auth/callback"),
+            ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(BTreeMap::from([
+                ("aud", &state.atproto_defaults.appview_did)
+            ]))?)),
+        ]))?);
+
+        let client = AtProtoClient::new(ClientId::new(client_id))
+            .set_revocation_url(RevocationUrl::new(auth_server.revocation_endpoint.to_string())?);
+
+        let req = client.revoke_token(oauth2::StandardRevocableToken::AccessToken(access))?;
+        let dpop_client = dpop_client.no_auth();
+        let revoke_access = req.request_async(&dpop_client);
+        let mut revoke_refresh = None;
+        if let Some(refresh) = refresh_token {
+            let req = client.revoke_token(oauth2::StandardRevocableToken::RefreshToken(refresh))?;
+            revoke_refresh = Some(req.request_async(&dpop_client));
+        }
+        match revoke_access.await {
+            Err(e) => log::error!("Error revoking access token: {}", e),
+            _ => {}
+        }
+        match revoke_refresh {
+            Some(revoke_refresh) => match revoke_refresh.await {
+                Err(e) => log::error!("Error revoking refresh token: {}", e),
+                _ => {}
+            }
+            _ => {}
+        }
+    }
+
+    clear_session(&session).await?;
+
+    Ok(Redirect::temporary(&format!("{}://{}/{}", origin.proto, origin.host, logout_request.from.as_ref().map(|s| {
+        if s.starts_with("/") {
+            &s[1..]
+        } else {
+            &s
+        }
+    }).unwrap_or_default())))
+}
+
+pub(crate) async fn authed_did(session: Session) -> Result<Option<DID>, anyhow::Error> {
+    Ok(if session.get_value(ACCESS_TOKEN_KEY).await?.is_some() && let Some(did) = session.get::<DID>(USER_DID_KEY).await? {
+        Some(did)
+    } else {
+        None
+    })
+}
+
+#[debug_handler]
 pub(crate) async fn authorize(origin: Origin, session: Session, Query(auth_request): Query<AuthRequest>, state: State<Arc<AppState>>) -> Result<impl IntoResponse, Error> {
     let dev = state.dev;
     let handle_or_did = auth_request.auth_as;
@@ -496,7 +575,7 @@ pub(crate) async fn authorize(origin: Origin, session: Session, Query(auth_reque
             ("code_challenge_method", "S256"),
         ]).send().await?.error_for_status()?.json().await?;
 
-    let client = BasicClient::new(ClientId::new(client_id))
+    let client = AtProtoClient::new(ClientId::new(client_id))
         .set_auth_uri(AuthUrl::new(auth_server.authorization_endpoint.to_string())?)
         .set_token_uri(TokenUrl::new(auth_server.token_endpoint.to_string())?)
         // Set the URL the user will be redirected to after the authorization process.
@@ -508,6 +587,15 @@ pub(crate) async fn authorize(origin: Origin, session: Session, Query(auth_reque
         .url();
 
     session.insert(CSRF_TOKEN_KEY, csrf_token).await?;
+
+    if let Some(from) = auth_request.from {
+        let from_path = if from.starts_with("/") {
+            &from[1..]
+        } else {
+            &from
+        };
+        session.insert(PREVIOUS_PATH_KEY, from_path).await?;
+    }
 
     Ok(Redirect::to(auth_url.as_str()))
 }
@@ -524,6 +612,31 @@ pub(crate) struct Callback {
     state: CsrfToken,
     code: String
 }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct AtProtoExtras {
+    sub: DID,
+}
+impl ExtraTokenFields for AtProtoExtras {}
+
+type AtProtoClient<
+    HasAuthUrl = oauth2::EndpointNotSet,
+    HasDeviceAuthUrl = oauth2::EndpointNotSet,
+    HasIntrospectionUrl = oauth2::EndpointNotSet,
+    HasRevocationUrl = oauth2::EndpointNotSet,
+    HasTokenUrl = oauth2::EndpointNotSet,
+> = oauth2::Client<
+    oauth2::basic::BasicErrorResponse,
+    oauth2::StandardTokenResponse<AtProtoExtras, oauth2::basic::BasicTokenType>,
+    oauth2::StandardTokenIntrospectionResponse<AtProtoExtras, oauth2::basic::BasicTokenType>,
+    oauth2::StandardRevocableToken,
+    oauth2::basic::BasicRevocationErrorResponse,
+    HasAuthUrl,
+    HasDeviceAuthUrl,
+    HasIntrospectionUrl,
+    HasRevocationUrl,
+    HasTokenUrl,
+>;
 
 #[debug_handler]
 pub(crate) async fn callback(origin: Origin, Query(callback): Query<Callback>, session: Session, state: State<Arc<AppState>>) -> Result<impl IntoResponse, Error> {
@@ -549,7 +662,7 @@ pub(crate) async fn callback(origin: Origin, Query(callback): Query<Callback>, s
         ]))?)),
     ]))?);
 
-    let client = BasicClient::new(ClientId::new(client_id))
+    let client = AtProtoClient::new(ClientId::new(client_id))
         .set_auth_uri(AuthUrl::new(auth_server.authorization_endpoint.to_string())?)
         .set_token_uri(TokenUrl::new(auth_server.token_endpoint.to_string())?)
         // Set the URL the user will be redirected to after the authorization process.
@@ -567,9 +680,16 @@ pub(crate) async fn callback(origin: Origin, Query(callback): Query<Callback>, s
         Some(refresh_token) => session.insert(REFRESH_TOKEN_KEY, refresh_token.to_owned()).await?,
         _ => {}
     }
+    session.insert(USER_DID_KEY, &token_result.extra_fields().sub).await?;
     session.insert(ACCESS_TOKEN_KEY, token_result.access_token().to_owned()).await?;
 
-    Ok(Redirect::to(&root_uri))
+    Ok(Redirect::temporary(&format!("{}/{}", root_uri, session.get(PREVIOUS_PATH_KEY).await?.as_ref().map(|s: &String| {
+        if s.starts_with("/") {
+            &s[1..]
+        } else {
+            &s
+        }
+    }).unwrap_or_default())))
 }
 
 #[derive(Debug, Serialize)]

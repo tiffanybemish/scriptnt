@@ -145,6 +145,14 @@ serde_pattern! {
 }
 
 serde_pattern! {
+    (r"(?<handle>([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)", "{}") =>
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct Handle {
+        pub(crate) handle: String
+    }
+}
+
+serde_pattern! {
     (r"(?<did>did:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-])", "{}", |x: &str| {
         if x.len() > 2048 {
             return Some("NSID with 2048 or less characters")

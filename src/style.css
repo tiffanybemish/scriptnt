@@ -76,10 +76,29 @@ body {
         var(--main-view-inline) + (100dvi - var(--main-view-inline)) / 2
     );
     inset-block-start: 0;
-    overflow-block: scroll;
     block-size: 100dvb;
     inline-size: calc(var(--spacing) * 150);
-    margin-inline: calc(var(--spacing) * 8);
+    padding: calc(var(--spacing) * 8);
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--spacing) * 8);
+
+    .auth-status-view {
+        display: flex;
+        align-items: center;
+        gap: calc(var(--spacing) * 2);
+        .myself {
+            font-weight: bold;
+        }
+        img {
+            aspect-ratio: 1;
+            border-radius: 100%;
+            box-sizing: content-box;
+            display: inline-block;
+            height: 1.5em;
+            width: 1.5em;
+        }
+    }
 }
 
 .after-view {
@@ -88,10 +107,20 @@ body {
         var(--main-view-inline) + (100dvi - var(--main-view-inline)) / 2
     );
     inset-block-start: 0;
-    overflow-block: scroll;
     block-size: 100dvb;
     inline-size: calc(var(--spacing) * 150);
-    margin-inline: calc(var(--spacing) * 8);
+    padding: calc(var(--spacing) * 8);
+}
+
+.shrink-when-necessary {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.spacer {
+    flex: 1;
 }
 
 .hidden {
@@ -104,6 +133,7 @@ body {
     border-radius: calc(var(--spacing) * 4);
     padding-inline: calc(var(--spacing) * 8);
     padding-block: calc(var(--spacing) * 4);
+    border: 0;
     &:hover, &:active {
         background-color: color-mix(in oklch, var(--color-accent), black 15%);
     }
