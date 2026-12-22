@@ -127,6 +127,48 @@ body {
     display: none;
 }
 
+dialog {
+    border: 0;
+    border-radius: calc(var(--spacing) * 4);
+}
+
+dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(4px);
+}
+
+.input-bar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: calc(var(--spacing) * 2);
+    border-radius: calc(var(--spacing) * 4);
+    border: 1px solid var(--color-accent);
+    padding-inline: calc(var(--spacing) * 8);
+    padding-block: calc(var(--spacing) * 4);
+}
+
+input {
+    border: 0;
+    outline: 0;
+    box-shadow: none;
+    &::placeholder {
+        color: var(--color-disabled);
+    }
+}
+
+.accent {
+    color: var(--color-accent);
+}
+
+.bold {
+    font-weight: bold;
+}
+
+.fullwidth {
+    width: 100%;
+}
+
 .simple-button {
     background-color: var(--color-accent);
     color: var(--color-accent-text);
@@ -137,6 +179,24 @@ body {
     &:hover, &:active {
         background-color: color-mix(in oklch, var(--color-accent), black 15%);
     }
+}
+
+.simple-minor-button {
+    background-color: var(--color-accent-2);
+    color: var(--color-accent-2-text);
+    border-radius: calc(var(--spacing) * 4);
+    padding-inline: calc(var(--spacing) * 8);
+    padding-block: calc(var(--spacing) * 4);
+    border: 0;
+    &:hover, &:active {
+        background-color: color-mix(in oklch, var(--color-accent-2), black 15%);
+    }
+}
+
+.flex-col {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--spacing) * 4);
 }
 
 .own-row-center {

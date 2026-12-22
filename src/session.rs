@@ -243,6 +243,9 @@ impl DPoPClient {
                     _ => false
                 }
             };
+            if should_send_auth {
+                validate_session(&self.session).await?;
+            }
             let access_token: Option<AccessToken> = if should_send_auth {
                 self.session.get(ACCESS_TOKEN_KEY).await?
             } else {
@@ -390,6 +393,7 @@ impl DPoPClient {
     }
 
     pub async fn xrpc_query(&self, endpoint: &str) -> Result<WrappedRequestBuilder, anyhow::Error> {
+        validate_session(&self.session).await?;
         let pds = self.session.get(PDS_KEY).await?;
         let pds_or_fallback = pds.as_ref().unwrap_or(&self.state.atproto_defaults.appview_endpoint);
         let endpoint = if endpoint.starts_with("/") {
@@ -405,6 +409,7 @@ impl DPoPClient {
     }
 
     pub async fn xrpc_procedure(&self, endpoint: &str) -> Result<WrappedRequestBuilder, anyhow::Error> {
+        validate_session(&self.session).await?;
         let pds = self.session.get(PDS_KEY).await?;
         let pds_or_fallback = pds.as_ref().unwrap_or(&self.state.atproto_defaults.appview_endpoint);
         let endpoint = if endpoint.starts_with("/") {
@@ -501,12 +506,20 @@ pub(crate) async fn logout(dpop_client: DPoPClient, origin: Origin, session: Ses
     }).unwrap_or_default())))
 }
 
-pub(crate) async fn authed_did(session: Session) -> Result<Option<DID>, anyhow::Error> {
+pub(crate) async fn authed_did(session: &Session) -> Result<Option<DID>, anyhow::Error> {
     Ok(if session.get_value(ACCESS_TOKEN_KEY).await?.is_some() && let Some(did) = session.get::<DID>(USER_DID_KEY).await? {
         Some(did)
     } else {
         None
     })
+}
+
+async fn validate_session(session: &Session) -> Result<(), anyhow::Error> {
+    if let None = authed_did(session).await? {
+        // We need to send the access token _but_... we can't
+        clear_session(session).await?;
+    }
+    Ok(())
 }
 
 #[debug_handler]

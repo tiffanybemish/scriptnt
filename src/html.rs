@@ -1,4 +1,4 @@
-use std::{sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{extract::{OriginalUri, Path, Query, State}, response::Html};
 use format_num::format_num;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
 use url::Url;
 
-use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{DID, RecordUri, TID}, session::{DPoPClient, LogOutRequest, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
+use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{DID, RecordUri, TID}, session::{AuthRequest, DPoPClient, LogOutRequest, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
 
 #[derive(Debug, Clone)]
 pub(crate) struct PostFacade {
@@ -228,7 +228,7 @@ pub async fn page(client: DPoPClient, origin: &Origin, content: PreEscaped, orig
             body {
                 header .before-view {
                     .auth-status-view {
-                        @if let Some(did) = authed_did(session).await? {
+                        @if let Some(did) = authed_did(&session).await? {
                             {({
                                 let result: bsky::AppBskyActorGetProfile = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.actor.getProfile").await?.query(&XrpcGetProfile {
                                     actor: did.did
@@ -249,12 +249,27 @@ pub async fn page(client: DPoPClient, origin: &Origin, content: PreEscaped, orig
                             }
                         } @else {
                             .spacer {}
-                            button .simple-button command="toggle-popover" commandfor="sign-in-popover" {
+                            button .simple-button command="show-modal" commandfor="sign-in-modal" {
                                 "Sign in"
                             }
-                            dialog id="sign-in-popover" {
-                                // TODO: implement
-                                "Sign in here! (TODO)"
+                            dialog id="sign-in-modal" {
+                                form action=(
+                                    format!("{}://{}/auth", origin.proto, origin.host)
+                                ) method="GET" {
+                                    .flex-col {
+                                        .input-bar {
+                                            span .accent { "@" }
+                                            input type="text" name="auth_as" placeholder="Account handle" required;
+                                        }
+                                        input type="hidden" name="from" value=(original_uri.path_and_query().map(|p| p.as_str()).unwrap_or_else(|| original_uri.path()).to_owned());
+                                        button .fullwidth .simple-button type="submit"  {
+                                            "Sign in"
+                                        }
+                                        button .fullwidth .simple-minor-button type="button" command="close" commandfor="sign-in-modal" {
+                                            "Cancel"
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
