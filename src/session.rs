@@ -7,13 +7,13 @@ use oauth_dpop::DpopKey;
 use oauth2::{AccessToken, AsyncHttpClient, AuthUrl, AuthorizationCode, ClientId, CsrfToken, ExtraTokenFields, HttpRequest, HttpResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, RevocationUrl, TokenResponse, TokenUrl};
 use reqwest::{Body, Client, IntoUrl, Request, RequestBuilder, Response, StatusCode};
 use rsky_identity::{IdResolver, types::IdentityResolverOpts};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::sync::OnceCell;
 use tower_sessions::Session;
 use url::Url;
 
-use crate::{AppState, Error, patterns::DID, utils::Origin};
+use crate::{AppState, Error, patterns::{DID, FragmentDID}, utils::Origin};
 
 const ACCESS_TOKEN_KEY: &str = "access";
 const REFRESH_TOKEN_KEY: &str = "refresh";
@@ -320,9 +320,9 @@ impl DPoPClient {
                                 let auth_server = auth_server_for(&pds).await?;
 
                                 // TODO: do this properly!!
-                                let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(BTreeMap::from([
+                                let client_id = format!("http://localhost?{}", serde_html_form::to_string(BTreeMap::from([
                                     ("redirect_uri", "http://127.0.0.1:8632/auth/callback"),
-                                    ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(BTreeMap::from([
+                                    ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_html_form::to_string(BTreeMap::from([
                                         ("aud", &self.state.atproto_defaults.appview_did)
                                     ]))?)),
                                 ]))?);
@@ -392,7 +392,7 @@ impl DPoPClient {
         }
     }
 
-    pub async fn xrpc_query(&self, endpoint: &str) -> Result<WrappedRequestBuilder, anyhow::Error> {
+    pub async fn xrpc_query(&self, endpoint: &str, appview: AppView) -> Result<WrappedRequestBuilder, anyhow::Error> {
         validate_session(&self.session).await?;
         let pds = self.session.get(PDS_KEY).await?;
         let pds_or_fallback = pds.as_ref().unwrap_or(&self.state.atproto_defaults.appview_endpoint);
@@ -402,13 +402,18 @@ impl DPoPClient {
             endpoint
         };
         let mut wrapped = self.get(format!("{}/{}", pds_or_fallback, endpoint));
-        if let Some(_) = pds {
-            wrapped = wrapped.header("Atproto-Proxy", &self.state.atproto_defaults.appview_did.to_string());
+        let appview = match appview {
+            AppView::Use(ref appview) => Some(appview),
+            AppView::Default => Some(&self.state.atproto_defaults.appview_did),
+            AppView::None => None
+        };
+        if let Some(_) = pds && let Some(appview) = appview {
+            wrapped = wrapped.header("Atproto-Proxy", appview.to_string());
         }
         Ok(wrapped)
     }
 
-    pub async fn xrpc_procedure(&self, endpoint: &str) -> Result<WrappedRequestBuilder, anyhow::Error> {
+    pub async fn xrpc_procedure(&self, endpoint: &str, appview: AppView) -> Result<WrappedRequestBuilder, anyhow::Error> {
         validate_session(&self.session).await?;
         let pds = self.session.get(PDS_KEY).await?;
         let pds_or_fallback = pds.as_ref().unwrap_or(&self.state.atproto_defaults.appview_endpoint);
@@ -418,8 +423,13 @@ impl DPoPClient {
             endpoint
         };
         let mut wrapped = self.post(format!("{}/{}", pds_or_fallback, endpoint));
-        if let Some(_) = pds {
-            wrapped = wrapped.header("Atproto-Proxy", &self.state.atproto_defaults.appview_did.to_string());
+        let appview = match appview {
+            AppView::Use(ref appview) => Some(appview),
+            AppView::Default => Some(&self.state.atproto_defaults.appview_did),
+            AppView::None => None
+        };
+        if let Some(_) = pds && let Some(appview) = appview {
+            wrapped = wrapped.header("Atproto-Proxy", appview.to_string());
         }
         Ok(wrapped)
     }
@@ -434,6 +444,12 @@ impl DPoPClient {
     }
 }
 
+pub(crate) enum AppView {
+    Use(FragmentDID),
+    Default,
+    None
+}
+
 impl FromRequestParts<Arc<AppState>> for DPoPClient {
     type Rejection = Error;
 
@@ -445,6 +461,20 @@ impl FromRequestParts<Arc<AppState>> for DPoPClient {
             Error::StatusWithInternalMessage(s, anyhow!(m))
         })?;
         Ok(DPoPClient::new(Client::new(), session, state.clone()))
+    }
+}
+
+pub(crate) trait ResponseExt {
+    fn promote_status_err(self) -> Result<Self, Error> where Self: Sized;
+}
+
+impl ResponseExt for Response {
+    fn promote_status_err(self) -> Result<Self, Error> where Self: Sized {
+        if self.status() == StatusCode::UNAUTHORIZED {
+            Err(Error::Status(StatusCode::UNAUTHORIZED))
+        } else {
+            Ok(self.error_for_status()?)
+        }
     }
 }
 
@@ -464,9 +494,9 @@ pub(crate) async fn logout(dpop_client: DPoPClient, origin: Origin, session: Ses
         let auth_server = auth_server_for(&pds).await?;
 
         // TODO: do this properly!!
-        let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(BTreeMap::from([
+        let client_id = format!("http://localhost?{}", serde_html_form::to_string(BTreeMap::from([
             ("redirect_uri", "http://127.0.0.1:8632/auth/callback"),
-            ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(BTreeMap::from([
+            ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_html_form::to_string(BTreeMap::from([
                 ("aud", &state.atproto_defaults.appview_did)
             ]))?)),
         ]))?);
@@ -560,9 +590,9 @@ pub(crate) async fn authorize(origin: Origin, session: Session, Query(auth_reque
     let root_uri = format!("{}://{}", origin.proto, origin.host);
 
     let redirect_uri = format!("{}/auth/callback", root_uri);
-    let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(BTreeMap::from([
+    let client_id = format!("http://localhost?{}", serde_html_form::to_string(BTreeMap::from([
         ("redirect_uri", &redirect_uri),
-        ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(BTreeMap::from([
+        ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_html_form::to_string(BTreeMap::from([
             ("aud", &state.atproto_defaults.appview_did)
         ]))?)),
     ]))?);
@@ -580,13 +610,13 @@ pub(crate) async fn authorize(origin: Origin, session: Session, Query(auth_reque
             ("response_type", "code"),
             ("client_id", client_id.as_str()),
             ("redirect_uri", redirect_uri.as_str()),
-            ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(HashMap::from([
+            ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_html_form::to_string(HashMap::from([
                 ("aud", &state.atproto_defaults.appview_did)
             ]))?)),
             ("state", csrf_token.secret()),
             ("code_challenge", pkce_challenge.as_str()),
             ("code_challenge_method", "S256"),
-        ]).send().await?.error_for_status()?.json().await?;
+        ]).send().await?.promote_status_err()?.json().await?;
 
     let client = AtProtoClient::new(ClientId::new(client_id))
         .set_auth_uri(AuthUrl::new(auth_server.authorization_endpoint.to_string())?)
@@ -668,9 +698,9 @@ pub(crate) async fn callback(origin: Origin, Query(callback): Query<Callback>, s
     let root_uri = format!("{}://{}", origin.proto, origin.host);
 
     let redirect_uri = format!("{}/auth/callback", root_uri);
-    let client_id = format!("http://localhost?{}", serde_urlencoded::to_string(BTreeMap::from([
+    let client_id = format!("http://localhost?{}", serde_html_form::to_string(BTreeMap::from([
         ("redirect_uri", &redirect_uri),
-        ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_urlencoded::to_string(BTreeMap::from([
+        ("scope", &format!("atproto include:app.bsky.authFullApp?{}", serde_html_form::to_string(BTreeMap::from([
             ("aud", &state.atproto_defaults.appview_did)
         ]))?)),
     ]))?);

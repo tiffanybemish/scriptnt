@@ -1,7 +1,7 @@
 use std::{collections::HashSet, env, fmt::{Display, Formatter}, str::FromStr, sync::Arc, time::Duration};
 
 use anyhow::anyhow;
-use axum::{Router, ServiceExt, http::StatusCode, response::{IntoResponse, Response}, routing::get};
+use axum::{Router, ServiceExt, http::StatusCode, response::{IntoResponse, Response}, routing::{get, post}};
 use log::{LevelFilter, error, info, warn};
 use rsky_identity::{IdResolver, types::IdentityResolverOpts};
 use sqlx::{Pool, Sqlite, migrate, sqlite::{SqliteConnectOptions, SqlitePoolOptions}};
@@ -14,6 +14,7 @@ use crate::{patterns::{FragmentDID, RecordUri}, style::MAIN_STYLE};
 mod utils;
 mod style;
 mod html;
+mod html_frames;
 mod patterns;
 mod icons;
 mod session;
@@ -138,6 +139,9 @@ async fn main() -> Result<(), Error> {
         .route("/auth", get(session::authorize))
         .route("/auth/callback", get(session::callback))
         .route("/auth/logout", get(session::logout))
+
+        .route("/component/like", post(html_frames::post_like_count))
+
         .layer(session_layer)
         .with_state(state.clone());
 
@@ -206,12 +210,12 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         match self {
             Error::Simple(e) => {
-                error!("{}", e);
+                error!("{:#}", e);
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
             },
             Error::Status(s) => s.into_response(),
             Error::StatusWithInternalMessage(s, e) => {
-                error!("{}", e);
+                error!("{:#}", e);
                 s.into_response()
             }
         }

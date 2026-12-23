@@ -927,6 +927,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3187,6 +3193,7 @@ dependencies = [
  "bytes",
  "const_base",
  "env_logger",
+ "fastrand",
  "format_num",
  "http",
  "icu",
@@ -3201,8 +3208,8 @@ dependencies = [
  "reqwest 0.13.5",
  "rsky-identity",
  "serde",
+ "serde_html_form",
  "serde_json",
- "serde_urlencoded",
  "sha2 0.11.3",
  "sha2-const",
  "sqlx",
@@ -3320,6 +3327,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_html_form"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cb47bbdfe5aaf62921705c1be39c4bde7da0ac74cb3d64f3038869c7097ae2f"
+dependencies = [
+ "form_urlencoded",
+ "indexmap",
+ "itoa",
+ "serde_core",
+ "zmij",
 ]
 
 [[package]]

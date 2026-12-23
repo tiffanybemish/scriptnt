@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, iter::repeat_with, sync::Arc};
 
 use axum::{extract::{OriginalUri, Path, Query, State}, response::Html};
 use format_num::format_num;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
 use url::Url;
 
-use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{DID, RecordUri, TID}, session::{AuthRequest, DPoPClient, LogOutRequest, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
+use crate::{AppState, Error, bsky::{self, HasLexicon, StrongRef}, icons, patterns::{DID, RecordUri, TID}, session::{AppView, AuthRequest, DPoPClient, LogOutRequest, ResponseExt, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
 
 #[derive(Debug, Clone)]
 pub(crate) struct PostFacade {
@@ -24,7 +24,10 @@ pub(crate) struct PostFacade {
     like_count: u32,
     quote_count: u32,
     repost_count: u32,
-    reply_count: u32
+    reply_count: u32,
+    liked: bool,
+    quoted: bool,
+    strong_ref: StrongRef
 }
 
 pub fn facade(post: bsky::PostView) -> Option<PostFacade> {
@@ -36,6 +39,10 @@ pub fn facade(post: bsky::PostView) -> Option<PostFacade> {
             } else {
                 Some(s.trim().to_owned())
             }).unwrap_or_else(|| post.author.handle.handle.clone()),
+            strong_ref: StrongRef {
+                uri: post.uri.clone(),
+                cid: post.cid
+            },
             author_handle: post.author.handle.handle,
             author_avatar: post.author.avatar,
             post_content: r.text,
@@ -45,6 +52,8 @@ pub fn facade(post: bsky::PostView) -> Option<PostFacade> {
             quote_count: post.quote_count.unwrap_or_default(),
             repost_count: post.repost_count.unwrap_or_default(),
             reply_count: post.reply_count.unwrap_or_default(),
+            liked: post.viewer.as_ref().map(|v| v.like != None).unwrap_or(false),
+            quoted: post.viewer.as_ref().map(|v| v.repost != None).unwrap_or(false),
         }),
         _ => None
     }
@@ -65,6 +74,7 @@ pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped
         // Should use u-like-of and u-repost-of as necessary
         .posts {
             @for post in posts {
+                @let insecure_id = id_specifier();
                 .post .h-entry {
                     a .post-permalink-overlay .u-url href=(format!("{}/profile/{}/post/{}", root_uri, post.author_did, post.post_rkey)) {}
                     a .hidden .u-uri href=(format!("at://{}/app.bsky.feed.post/{}", post.author_did, post.post_rkey)) {}
@@ -106,16 +116,45 @@ pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped
                                 (format!(" {}", format_num!(".2s", post.reply_count)))
                             }
                         }
-                        span {
-                            (&icons::BOOST)
-                            @if post.repost_count != 0 {
-                                (format!(" {}", format_num!(".2s", post.repost_count)))
+                        @if post.quoted {
+                            span .interaction-boosted {
+                                (&icons::BOOST)
+                                @if post.repost_count != 0 {
+                                    (format!(" {}", format_num!(".2s", post.repost_count)))
+                                }
+                            }
+                        } @else {
+                            span {
+                                (&icons::BOOST)
+                                @if post.repost_count != 0 {
+                                    (format!(" {}", format_num!(".2s", post.repost_count)))
+                                }
                             }
                         }
-                        span {
-                            (&icons::HEART_HOLLOW)
-                            @if post.like_count != 0 {
-                                (format!(" {}", format_num!(".2s", post.like_count)))
+                        div .stack-stuff {
+                            @if post.liked {
+                                span .interaction-liked {
+                                    (&icons::HEART_FILLED)
+                                    @if post.like_count != 0 {
+                                        (format!(" {}", format_num!(".2s", post.like_count)))
+                                    }
+                                }
+                            } @else {
+                                span {
+                                    (&icons::HEART_HOLLOW)
+                                    @if post.like_count != 0 {
+                                        (format!(" {}", format_num!(".2s", post.like_count)))
+                                    }
+                                }
+                            }
+                            iframe .interaction-frame name=(format!("{}-likes-frame", insecure_id)) {}
+                            .stack-primary-buttons {
+                                form method="POST" action=(format!("{}://{}/component/like", origin.proto, origin.host)) target=(format!("{}-likes-frame", insecure_id)) {
+                                    input type="hidden" name="uri" value=(post.strong_ref.uri);
+                                    input type="hidden" name="cid" value=(post.strong_ref.cid);
+                                    button type="submit" { (&icons::HEART_HOLLOW) }
+                                }
+                                div {} // spacer, for now (will become "see who liked")
                             }
                         }
                     }
@@ -123,6 +162,10 @@ pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped
             }
         }
     })
+}
+
+fn id_specifier() -> String {
+    repeat_with(fastrand::alphanumeric).take(16).collect()
 }
 
 #[derive(Deserialize, Serialize, Debug)]
@@ -144,11 +187,11 @@ const DEFAULT_PAGE_LIMIT: u32 = 30;
 pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>>, Query(query): Query<ShowFeed>, OriginalUri(uri): OriginalUri, session: Session) -> Result<Html<String>, Error> {
     let feed = query.feed.as_ref().unwrap_or(&state.atproto_defaults.default_feed);
 
-    let result: bsky::AppBskyFeedGetFeed = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getFeed").await?.query(&XrpcGetFeed {
+    let result: bsky::AppBskyFeedGetFeed = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getFeed", AppView::Default).await?.query(&XrpcGetFeed {
         feed: feed.to_owned(),
         cursor: query.cursor,
         limit: Some(DEFAULT_PAGE_LIMIT)
-    }).send().await?.error_for_status()?.bytes().await?)?;
+    }).send().await?.promote_status_err()?.bytes().await?)?;
 
     let mut post_list = vec![];
     for post in result.feed {
@@ -162,7 +205,7 @@ pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>
 
     Ok(page(client, &origin, html! {
         (posts(&origin, post_list).await?)
-        a .feed-more .own-row-center .simple-button href=(format!("{}?{}", root_uri, serde_urlencoded::to_string(ShowFeed {
+        a .feed-more .own-row-center .simple-button href=(format!("{}?{}", root_uri, serde_html_form::to_string(ShowFeed {
             feed: Some(feed.clone()),
             cursor: result.cursor
         })?)) { "Load more" }
@@ -184,7 +227,7 @@ struct XrpcGetPostThread {
 pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, Path((author, rkey)): Path<(DID, TID)>, OriginalUri(uri): OriginalUri, session: Session) -> Result<Html<String>, Error> {
     // TODO: handle handles
 
-    let result: bsky::AppBskyFeedGetPostThread = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getPostThread").await?
+    let result: bsky::AppBskyFeedGetPostThread = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getPostThread", AppView::Default).await?
         .query(&XrpcGetPostThread {
             depth: Some(DEFAULT_COMMENT_DEPTH),
             parent_height: Some(DEFAULT_PARENT_HEIGHT),
@@ -193,7 +236,7 @@ pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, P
                 collection: bsky::AppBskyFeedPost::nsid(),
                 rkey: rkey.into()
             }
-        }).send().await?.error_for_status()?.bytes().await?
+        }).send().await?.promote_status_err()?.bytes().await?
     )?;
 
     let mut post_list = vec![];
@@ -227,12 +270,15 @@ pub async fn page(client: DPoPClient, origin: &Origin, content: PreEscaped, orig
             }
             body {
                 header .before-view {
+                    h1 .grow-logo {
+                        "scriptnt" span .accent { ".blue" }
+                    }
                     .auth-status-view {
                         @if let Some(did) = authed_did(&session).await? {
                             {({
-                                let result: bsky::AppBskyActorGetProfile = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.actor.getProfile").await?.query(&XrpcGetProfile {
+                                let result: bsky::AppBskyActorGetProfile = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.actor.getProfile", AppView::Default).await?.query(&XrpcGetProfile {
                                     actor: did.did
-                                }).send().await?.error_for_status()?.bytes().await?)?;
+                                }).send().await?.promote_status_err()?.bytes().await?)?;
                                 // TODO: profile image
                                 html! {
                                     @if let Some(uri) = result.0.avatar {
@@ -242,7 +288,7 @@ pub async fn page(client: DPoPClient, origin: &Origin, content: PreEscaped, orig
                                 }
                             })}
                             .spacer {}
-                            a .simple-button href=(format!("{}://{}/auth/logout?{}", origin.proto, origin.host, serde_urlencoded::to_string(LogOutRequest {
+                            a .simple-button href=(format!("{}://{}/auth/logout?{}", origin.proto, origin.host, serde_html_form::to_string(LogOutRequest {
                                 from: Some(original_uri.path_and_query().map(|p| p.as_str()).unwrap_or_else(|| original_uri.path()).to_owned())
                             })?)) {
                                 "Sign out"

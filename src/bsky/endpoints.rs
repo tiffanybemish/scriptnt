@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{bsky::{self, ProfileViewBasic}, patterns::{DID, Handle}};
+use crate::{bsky::{self}, patterns::{CID, DID, Handle, NSID, RKey, RecordUri}};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -12,11 +12,62 @@ pub struct AppBskyFeedGetFeed {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct AppBskyActorGetProfile(pub ProfileViewBasic);
+pub struct AppBskyActorGetProfile(pub bsky::ProfileViewBasic);
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct AppBskyFeedGetPostThread {
     pub thread: bsky::PostEntry,
     // threadgate: ,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AppBskyFeedGetPosts {
+    pub posts: Vec<bsky::PostView>
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ComAtprotoRepoCreateRecord {
+    pub uri: RecordUri,
+    pub cid: CID
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ComAtprotoRepoDeleteRecord {}
+
+/// --- FOR SENDING ---
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct XprcComAtprotoRepoCreateRecord {
+    pub collection: NSID,
+    pub record: bsky::Record,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validate: Option<bool>,
+    pub repo: DID,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rkey: Option<RKey>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swap_commit: Option<CID>
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct XprcComAtprotoRepoDeleteRecord {
+    pub collection: NSID,
+    pub repo: DID,
+    pub rkey: RKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swap_commit: Option<CID>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swap_record: Option<CID>
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct XrpcAppBskyFeedGetPosts {
+    pub uris: Vec<RecordUri>
 }

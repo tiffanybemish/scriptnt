@@ -39,7 +39,8 @@ pub struct PostView {
     pub edited_at: Option<Timestamp>,
     // embed: ,
     // labels: ,
-    // viewer: ,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewer: Option<ViewerState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub like_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,6 +54,25 @@ pub struct PostView {
     pub repost_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bookmark_count: Option<u32>
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub like: Option<RecordUri>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repost: Option<RecordUri>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bookmarked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_muted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_disabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding_disabled: Option<bool>
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -136,6 +156,8 @@ pub trait HasLexicon {
 pub enum Record {
     #[serde(rename = "app.bsky.feed.post")]
     AppBskyFeedPost(AppBskyFeedPost),
+    #[serde(rename = "app.bsky.feed.like")]
+    AppBskyFeedLike(AppBskyFeedLike),
     #[serde(untagged)]
     Unknown(Value)
 }
@@ -154,8 +176,28 @@ pub struct AppBskyFeedPost {
     pub text: String
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AppBskyFeedLike {
+    pub created_at: Timestamp,
+    pub subject: StrongRef
+}
+
 impl HasLexicon for AppBskyFeedPost {
     fn nsid() -> NSID {
         NSID { nsid: "app.bsky.feed.post".to_owned() }
     }
+}
+
+impl HasLexicon for AppBskyFeedLike {
+    fn nsid() -> NSID {
+        NSID { nsid: "app.bsky.feed.like".to_owned() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StrongRef {
+    pub uri: RecordUri,
+    pub cid: CID
 }
