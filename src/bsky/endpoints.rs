@@ -71,3 +71,23 @@ pub struct XprcComAtprotoRepoDeleteRecord {
 pub struct XrpcAppBskyFeedGetPosts {
     pub uris: Vec<RecordUri>
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct XrpcAppBskyFeedGetFeed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    pub feed: RecordUri
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct XrpcAppBskyFeedGetPostThread {
+    pub uri: RecordUri,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_height: Option<u32>
+}

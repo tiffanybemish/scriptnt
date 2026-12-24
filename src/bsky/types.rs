@@ -37,7 +37,7 @@ pub struct PostView {
     pub indexed_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<Timestamp>,
-    // embed: ,
+    pub embed: Option<PostViewEmbed>,
     // labels: ,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub viewer: Option<ViewerState>,
@@ -54,6 +54,105 @@ pub struct PostView {
     pub repost_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bookmark_count: Option<u32>
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+#[serde(untagged)]
+pub enum PostViewEmbed {
+    Images(EmbedImagesView),
+    Video(EmbedVideoView),
+    Gallery(EmbedGalleryView),
+    External(EmbedExternalView),
+    Record(EmbedRecordView),
+    //RecordWithMedia(EmbedRecordWithMediaView),
+    Unknown(Value)
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedImagesView {
+    pub images: Vec<ImagesViewImage>
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedVideoView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+    pub cid: CID,
+    pub playlist: Url,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<Url>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect_ratio: Option<AspectRatio>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedGalleryView {
+    pub images: Vec<GalleryViewImage>
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedExternalView {
+    //pub external: ExternalViewExternal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<EmbedExternalViewExternal>
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedRecordView {
+    pub record: EmbedRecordViewRecord
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+#[serde(untagged)]
+pub enum EmbedRecordViewRecord {
+    // TODO: others
+    Unknown(Value)
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+#[serde(untagged)]
+pub enum EmbedExternalViewExternal {
+    //Article(ExternalViewArticle),
+    //ArticlePublication(ExternalViewArticlePublication),
+    //Gallery(ExternalViewGallery),
+    //Livestream(ExternalViewLivestream),
+    Unknown(Value)
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AspectRatio {
+    pub width: u32,
+    pub height: u32
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ImagesViewImage {
+    pub alt: String,
+    pub thumb: Url,
+    pub fullsize: Url,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect_ratio: Option<AspectRatio>
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryViewImage {
+    pub alt: String,
+    pub thumbnail: Url,
+    pub fullsize: Url,
+    pub aspect_ratio: AspectRatio
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

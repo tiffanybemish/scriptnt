@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, iter::repeat_with, sync::Arc};
+use std::{iter::repeat_with, sync::Arc};
 
 use axum::{extract::{OriginalUri, Path, Query, State}, response::Html};
 use format_num::format_num;
@@ -8,58 +8,10 @@ use jiff::{Timestamp, Unit, tz::{Offset, TimeZone}};
 use maud::{DOCTYPE, Html as PreEscaped, html};
 use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
-use url::Url;
 
-use crate::{AppState, Error, bsky::{self, HasLexicon, StrongRef}, icons, patterns::{DID, RecordUri, TID}, session::{AppView, AuthRequest, DPoPClient, LogOutRequest, ResponseExt, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
+use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{DID, RecordUri, TID}, session::{AppView, DPoPClient, LogOutRequest, ResponseExt, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
 
-#[derive(Debug, Clone)]
-pub(crate) struct PostFacade {
-    author_display_name: String,
-    author_handle: String,
-    author_did: String,
-    author_avatar: Option<Url>,
-    post_content: String,
-    post_rkey: String,
-    post_date: Timestamp,
-    like_count: u32,
-    quote_count: u32,
-    repost_count: u32,
-    reply_count: u32,
-    liked: bool,
-    quoted: bool,
-    strong_ref: StrongRef
-}
-
-pub fn facade(post: bsky::PostView) -> Option<PostFacade> {
-    match post.record {
-        bsky::Record::AppBskyFeedPost(r) => Some(PostFacade {
-            author_did: post.author.did.did,
-            author_display_name: post.author.display_name.and_then(|s| if s.trim().is_empty() {
-                None
-            } else {
-                Some(s.trim().to_owned())
-            }).unwrap_or_else(|| post.author.handle.handle.clone()),
-            strong_ref: StrongRef {
-                uri: post.uri.clone(),
-                cid: post.cid
-            },
-            author_handle: post.author.handle.handle,
-            author_avatar: post.author.avatar,
-            post_content: r.text,
-            post_date: post.indexed_at,
-            post_rkey: post.uri.rkey.rkey,
-            like_count: post.like_count.unwrap_or_default(),
-            quote_count: post.quote_count.unwrap_or_default(),
-            repost_count: post.repost_count.unwrap_or_default(),
-            reply_count: post.reply_count.unwrap_or_default(),
-            liked: post.viewer.as_ref().map(|v| v.like != None).unwrap_or(false),
-            quoted: post.viewer.as_ref().map(|v| v.repost != None).unwrap_or(false),
-        }),
-        _ => None
-    }
-}
-
-pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped, Error> {
+pub async fn posts(origin: &Origin, posts: Vec<bsky::PostView>) -> Result<PreEscaped, Error> {
     let now = Timestamp::now();
 
     let root_uri = format!("{}://{}", origin.proto, origin.host);
@@ -74,87 +26,128 @@ pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped
         // Should use u-like-of and u-repost-of as necessary
         .posts {
             @for post in posts {
-                @let insecure_id = id_specifier();
-                .post .h-entry {
-                    a .post-permalink-overlay .u-url href=(format!("{}/profile/{}/post/{}", root_uri, post.author_did, post.post_rkey)) {}
-                    a .hidden .u-uri href=(format!("at://{}/app.bsky.feed.post/{}", post.author_did, post.post_rkey)) {}
-                    .post-header {
-                        a .post-author .post-author-link .p-author .h-card .u-url href=(format!("{}/profile/{}", root_uri, post.author_did)) {
-                            @if let Some(uri) = post.author_avatar {
-                                img .post-author-avatar .u-logo width="42px" height="42px" src=(uri);
-                            }
-                            span .post-header-element .post-author-name .p-name {
-                                (post.author_display_name)
-                            }
-                            span .post-header-element .post-author-handle { (format!("@{}", post.author_handle)) }
-                            a .hidden .u-uri href=(format!("at://{}", post.author_did)) {}
-                        }
-                        span .post-header-element { "\u{00b7}" }
-                        span .post-header-element .post-time .dt-published time datetime=(post.post_date.to_string()) {
-                            // TODO: this needs to localize
-                            ({
-                                let date_civil = timezone.to_zoned_datetime(timezone.to_datetime(post.post_date))?;
-                                let diff = date_civil.until((Unit::Year, &now_civil))?;
-                                let diff = if diff.is_negative() {
-                                    Default::default()
-                                } else {
-                                    diff.to_duration(&date_civil)?.unsigned_abs()
-                                };
-                                format_duration(&locale, diff)
-                            })
-                        }
-                    }
-                    .post-content .e-content {
-                        p .post-content-text {
-                            (post.post_content)
-                        }
-                    }
-                    .post-interactions {
-                        span {
-                            (&icons::COMMENT)
-                            @if post.reply_count != 0 {
-                                (format!(" {}", format_num!(".2s", post.reply_count)))
-                            }
-                        }
-                        @if post.quoted {
-                            span .interaction-boosted {
-                                (&icons::BOOST)
-                                @if post.repost_count != 0 {
-                                    (format!(" {}", format_num!(".2s", post.repost_count)))
+                @if let bsky::Record::AppBskyFeedPost(record) = post.record {
+                    @let insecure_id = id_specifier();
+                    .post .h-entry {
+                        a .post-permalink-overlay .u-url href=(format!("{}/profile/{}/post/{}", root_uri, post.author.did, post.uri.rkey)) {}
+                        a .hidden .u-uri href=(post.uri.to_string()) {}
+                        .post-header {
+                            a .post-author .post-author-link .p-author .h-card .u-url href=(format!("{}/profile/{}", root_uri, post.author.did)) {
+                                @if let Some(uri) = post.author.avatar {
+                                    img .post-author-avatar .u-logo width="42px" height="42px" src=(uri);
                                 }
-                            }
-                        } @else {
-                            span {
-                                (&icons::BOOST)
-                                @if post.repost_count != 0 {
-                                    (format!(" {}", format_num!(".2s", post.repost_count)))
+                                span .post-header-element .post-author-name .p-name {
+                                    (post.author.display_name.and_then(|s| if s.trim().is_empty() {
+                                        None
+                                    } else {
+                                        Some(s.trim().to_owned())
+                                    }).unwrap_or_else(|| post.author.handle.handle.clone()))
                                 }
+                                span .post-header-element .post-author-handle { (format!("@{}", post.author.handle)) }
+                                a .hidden .u-uri href=(format!("at://{}", post.author.did)) {}
+                            }
+                            span .post-header-element { "\u{00b7}" }
+                            span .post-header-element .post-time .dt-published time datetime=(post.indexed_at.to_string()) {
+                                // TODO: this needs to localize
+                                ({
+                                    let date_civil = timezone.to_zoned_datetime(timezone.to_datetime(post.indexed_at))?;
+                                    let diff = date_civil.until((Unit::Year, &now_civil))?;
+                                    let diff = if diff.is_negative() {
+                                        Default::default()
+                                    } else {
+                                        diff.to_duration(&date_civil)?.unsigned_abs()
+                                    };
+                                    format_duration(&locale, diff)
+                                })
                             }
                         }
-                        div .stack-stuff {
-                            @if post.liked {
-                                span .interaction-liked {
-                                    (&icons::HEART_FILLED)
-                                    @if post.like_count != 0 {
-                                        (format!(" {}", format_num!(".2s", post.like_count)))
+                        .post-content .e-content {
+                            p .post-content-text {
+                                (record.text)
+                            }
+                        }
+                        .post-interactions {
+                            iframe .interaction-frame name=(format!("{}-comments-frame", insecure_id)) srcdoc=(html! {
+                                (DOCTYPE)
+                                html lang="en" .embedded-frame {
+                                    head {
+                                        meta charset="utf-8";
+                                        link rel="stylesheet" href=(format!("/style-{}.css", MAIN_STYLE.short()));
+                                    }
+                                    body {
+                                        span .interaction-none {
+                                            @let reply_count = post.reply_count.unwrap_or(0);
+                                            (&icons::COMMENT)
+                                            @if reply_count != 0 {
+                                                (format!(" {}", format_num!(".2s", reply_count)))
+                                            }
+                                        }
                                     }
                                 }
-                            } @else {
-                                span {
-                                    (&icons::HEART_HOLLOW)
-                                    @if post.like_count != 0 {
-                                        (format!(" {}", format_num!(".2s", post.like_count)))
+                            }.into_string()) {}
+                            iframe .interaction-frame name=(format!("{}-reposts-frame", insecure_id)) srcdoc=(html! {
+                                (DOCTYPE)
+                                html lang="en" .embedded-frame {
+                                    head {
+                                        meta charset="utf-8";
+                                        link rel="stylesheet" href=(format!("/style-{}.css", MAIN_STYLE.short()));
+                                    }
+                                    body {
+                                        @let repost_count = post.repost_count.unwrap_or(0);
+                                        @if post.viewer.as_ref().map(|v| v.repost != None).unwrap_or(false) {
+                                            span .interaction-boosted {
+                                                (&icons::BOOST)
+                                                @if repost_count != 0 {
+                                                    (format!(" {}", format_num!(".2s", repost_count)))
+                                                }
+                                            }
+                                        } @else {
+                                            span .interaction-none {
+                                                (&icons::BOOST)
+                                                @if repost_count != 0 {
+                                                    (format!(" {}", format_num!(".2s", repost_count)))
+                                                }
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                            iframe .interaction-frame name=(format!("{}-likes-frame", insecure_id)) {}
-                            .stack-primary-buttons {
-                                form method="POST" action=(format!("{}://{}/component/like", origin.proto, origin.host)) target=(format!("{}-likes-frame", insecure_id)) {
-                                    input type="hidden" name="uri" value=(post.strong_ref.uri);
-                                    input type="hidden" name="cid" value=(post.strong_ref.cid);
-                                    button type="submit" { (&icons::HEART_HOLLOW) }
+                            }.into_string()) {}
+                            div .stack-stuff {
+                                iframe .interaction-frame name=(format!("{}-likes-frame", insecure_id)) srcdoc=(html! {
+                                    (DOCTYPE)
+                                    html lang="en" .embedded-frame {
+                                        head {
+                                            meta charset="utf-8";
+                                            link rel="stylesheet" href=(format!("/style-{}.css", MAIN_STYLE.short()));
+                                        }
+                                        body {
+                                            @let like_count = post.like_count.unwrap_or(0);
+                                            @if post.viewer.as_ref().map(|v| v.like != None).unwrap_or(false) {
+                                                span .interaction-liked {
+                                                    (&icons::HEART_FILLED)
+                                                    @if like_count != 0 {
+                                                        (format!(" {}", format_num!(".2s", like_count)))
+                                                    }
+                                                }
+                                            } @else {
+                                                span .interaction-none {
+                                                    (&icons::HEART_HOLLOW)
+                                                    @if like_count != 0 {
+                                                        (format!(" {}", format_num!(".2s", like_count)))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }.into_string()) {}
+                                .stack-primary-buttons {
+                                    form method="POST" action=(format!("{}://{}/component/like", origin.proto, origin.host)) target=(format!("{}-likes-frame", insecure_id)) {
+                                        input type="hidden" name="uri" value=(post.uri);
+                                        input type="hidden" name="cid" value=(post.cid);
+                                        button type="submit" { (&icons::HEART_HOLLOW) }
+                                    }
+                                    div {} // spacer, for now (will become "see who liked")
                                 }
-                                div {} // spacer, for now (will become "see who liked")
                             }
                         }
                     }
@@ -174,32 +167,19 @@ pub(crate) struct ShowFeed {
     feed: Option<RecordUri>
 }
 
-#[derive(Debug, Serialize)]
-struct XrpcGetFeed {
-    limit: Option<u32>,
-    cursor: Option<String>,
-    feed: RecordUri
-}
-
 const DEFAULT_PAGE_LIMIT: u32 = 30;
 
 #[axum::debug_handler]
 pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>>, Query(query): Query<ShowFeed>, OriginalUri(uri): OriginalUri, session: Session) -> Result<Html<String>, Error> {
     let feed = query.feed.as_ref().unwrap_or(&state.atproto_defaults.default_feed);
 
-    let result: bsky::AppBskyFeedGetFeed = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getFeed", AppView::Default).await?.query(&XrpcGetFeed {
+    let result: bsky::AppBskyFeedGetFeed = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getFeed", AppView::Default).await?.query(&bsky::XrpcAppBskyFeedGetFeed {
         feed: feed.to_owned(),
         cursor: query.cursor,
         limit: Some(DEFAULT_PAGE_LIMIT)
     }).send().await?.promote_status_err()?.bytes().await?)?;
 
-    let mut post_list = vec![];
-    for post in result.feed {
-        match facade(post.post) {
-            Some(facade) => post_list.push(facade),
-            _ => {}
-        }
-    }
+    let post_list: Vec<bsky::PostView> = result.feed.into_iter().map(|p| p.post).collect();
 
     let root_uri = format!("{}://{}", origin.proto, origin.host);
 
@@ -215,20 +195,12 @@ pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>
 const DEFAULT_COMMENT_DEPTH: u32 = 5;
 const DEFAULT_PARENT_HEIGHT: u32 = 5;
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct XrpcGetPostThread {
-    uri: RecordUri,
-    depth: Option<u32>,
-    parent_height: Option<u32>
-}
-
 #[axum::debug_handler]
 pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, Path((author, rkey)): Path<(DID, TID)>, OriginalUri(uri): OriginalUri, session: Session) -> Result<Html<String>, Error> {
     // TODO: handle handles
 
     let result: bsky::AppBskyFeedGetPostThread = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getPostThread", AppView::Default).await?
-        .query(&XrpcGetPostThread {
+        .query(&bsky::XrpcAppBskyFeedGetPostThread {
             depth: Some(DEFAULT_COMMENT_DEPTH),
             parent_height: Some(DEFAULT_PARENT_HEIGHT),
             uri: RecordUri {
@@ -242,10 +214,7 @@ pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, P
     let mut post_list = vec![];
     match result.thread {
         bsky::PostEntry::ThreadViewPost(thread_view_post) => {
-            match facade(thread_view_post.post) {
-                Some(f) => post_list.push(f),
-                _ => {}
-            }
+            post_list.push(thread_view_post.post);
         },
         _ => {} // TODO: error handling
     } // TODO: rest of thread
@@ -320,6 +289,9 @@ pub async fn page(client: DPoPClient, origin: &Origin, content: PreEscaped, orig
                         }
                     }
                     .spacer {}
+                    noscript .before-view-aside {
+                        "You have JavaScript disabled, and everything works the same!"
+                    }
                 }
                 main .main-view {
                     (content)
