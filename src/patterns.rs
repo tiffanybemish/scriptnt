@@ -191,3 +191,10 @@ serde_pattern! {
         pub(crate) cid: String
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum AtIdentifier {
+    DID(DID),
+    Handle(Handle)
+}

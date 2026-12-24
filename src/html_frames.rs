@@ -8,7 +8,7 @@ use maud::{DOCTYPE, html};
 use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
 
-use crate::{AppState, Error, bsky::{self, AppBskyFeedGetPosts, AppBskyFeedLike, ComAtprotoRepoCreateRecord, ComAtprotoRepoDeleteRecord, Record, XprcComAtprotoRepoCreateRecord, XprcComAtprotoRepoDeleteRecord, XrpcAppBskyFeedGetPosts}, icons, patterns::{CID, NSID, RecordUri}, session::{AppView, DPoPClient, ResponseExt, authed_did}, style::MAIN_STYLE};
+use crate::{AppState, Error, bsky::{self, PostComAtprotoRepoCreateRecord200, PostComAtprotoRepoCreateRecordBody, PostComAtprotoRepoDeleteRecord200, PostComAtprotoRepoDeleteRecordBody}, icons, patterns::{AtIdentifier, CID, NSID, RecordUri}, session::{AppView, DPoPClient, ResponseExt, authed_did}, style::MAIN_STYLE};
 
 #[derive(Deserialize, Serialize, Debug)]
 pub struct Like {
@@ -19,9 +19,9 @@ pub struct Like {
 #[axum::debug_handler]
 pub async fn post_like_count(session: Session, client: DPoPClient, _: State<Arc<AppState>>, Form(query): Form<Like>) -> Result<impl IntoResponse, Error> {
     // Not worrying about sendInteractions for now
-    let view: AppBskyFeedGetPosts = client.xrpc_query(&format!(
+    let view: bsky::GetAppBskyFeedGetPosts200 = client.xrpc_query(&format!(
         "/xrpc/app.bsky.feed.getPosts?{}",
-        serde_html_form::to_string(&XrpcAppBskyFeedGetPosts {
+        serde_html_form::to_string(&bsky::GetAppBskyFeedGetPostsParameters {
             uris: vec![query.uri.clone()]
         })?
     ), AppView::Default).await?.send().await?.promote_status_err()?.json().await?;
@@ -34,9 +34,9 @@ pub async fn post_like_count(session: Session, client: DPoPClient, _: State<Arc<
         (Some(viewer), Some(did)) => {
             match viewer.like {
                 Some(ref uri) => {
-                    let _: ComAtprotoRepoDeleteRecord = client.xrpc_procedure("/xrpc/com.atproto.repo.deleteRecord", AppView::None).await?.json(&XprcComAtprotoRepoDeleteRecord {
+                    let _: PostComAtprotoRepoDeleteRecord200 = client.xrpc_procedure("/xrpc/com.atproto.repo.deleteRecord", AppView::None).await?.json(&PostComAtprotoRepoDeleteRecordBody {
                         collection: NSID { nsid: "app.bsky.feed.like".to_owned() },
-                        repo: did,
+                        repo: AtIdentifier::DID(did),
                         rkey: uri.clone().rkey,
                         swap_commit: None,
                         swap_record: None
@@ -47,16 +47,16 @@ pub async fn post_like_count(session: Session, client: DPoPClient, _: State<Arc<
                     i_like = false;
                 },
                 None => {
-                    let _: ComAtprotoRepoCreateRecord = client.xrpc_procedure("/xrpc/com.atproto.repo.createRecord", AppView::None).await?.json(&XprcComAtprotoRepoCreateRecord {
+                    let _: PostComAtprotoRepoCreateRecord200 = client.xrpc_procedure("/xrpc/com.atproto.repo.createRecord", AppView::None).await?.json(&PostComAtprotoRepoCreateRecordBody {
                         collection: NSID { nsid: "app.bsky.feed.like".to_owned() },
-                        repo: did,
-                        record: Record::AppBskyFeedLike(AppBskyFeedLike {
+                        repo: AtIdentifier::DID(did),
+                        record: serde_json::to_value(bsky::Record::AppBskyFeedLike(bsky::AppBskyFeedLike {
                             created_at: Timestamp::now(),
                             subject: bsky::StrongRef {
                                 uri: query.uri,
                                 cid: query.cid
                             }
-                        }),
+                        }))?,
                         rkey: None,
                         swap_commit: None,
                         validate: Some(true)
@@ -82,14 +82,14 @@ pub async fn post_like_count(session: Session, client: DPoPClient, _: State<Arc<
                     span .interaction-liked {
                         (&icons::HEART_FILLED)
                         @if likes != 0 {
-                            (format!(" {}", format_num!(".2s", likes)))
+                            (format!(" {}", format_num!(".2s", likes as f64)))
                         }
                     }
                 } @else {
                     span .interaction-none {
                         (&icons::HEART_HOLLOW)
                         @if likes != 0 {
-                            (format!(" {}", format_num!(".2s", likes)))
+                            (format!(" {}", format_num!(".2s", likes as f64)))
                         }
                     }
                 }

@@ -1,93 +1,126 @@
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use url::Url;
 
-use crate::{bsky::{self}, patterns::{CID, DID, Handle, NSID, RKey, RecordUri}};
+use crate::utils::Base64;
+use crate::patterns::*;
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct AppBskyFeedGetFeed {
-    pub feed: Vec<bsky::FeedViewPost>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>
-}
+use crate::bsky::types::*;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct AppBskyActorGetProfile(pub bsky::ProfileViewBasic);
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct AppBskyFeedGetPostThread {
-    pub thread: bsky::PostEntry,
-    // threadgate: ,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct AppBskyFeedGetPosts {
-    pub posts: Vec<bsky::PostView>
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct ComAtprotoRepoCreateRecord {
-    pub uri: RecordUri,
-    pub cid: CID
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct ComAtprotoRepoDeleteRecord {}
-
-/// --- FOR SENDING ---
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct XprcComAtprotoRepoCreateRecord {
-    pub collection: NSID,
-    pub record: bsky::Record,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub validate: Option<bool>,
-    pub repo: DID,
+pub struct PostComAtprotoRepoCreateRecordBody {
+    pub repo: AtIdentifier,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rkey: Option<RKey>,
+    pub record: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub swap_commit: Option<CID>
+    pub validate: Option<bool>,
+    pub collection: NSID,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swap_commit: Option<CID>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct XprcComAtprotoRepoDeleteRecord {
-    pub collection: NSID,
-    pub repo: DID,
+pub struct PostComAtprotoRepoCreateRecord200 {
+    pub cid: CID,
+    pub uri: RecordUri,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<ComAtprotoRepoDefsCommitMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validation_status: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAppBskyFeedGetPostsParameters {
+    pub uris: Vec<RecordUri>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAppBskyFeedGetPosts200 {
+    pub posts: Vec<AppBskyFeedDefsPostView>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAppBskyFeedGetFeedParameters {
+    pub feed: RecordUri,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAppBskyFeedGetFeed200 {
+    pub feed: Vec<AppBskyFeedDefsFeedViewPost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAppBskyActorGetProfileParameters {
+    pub actor: AtIdentifier,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAppBskyActorGetProfile200(pub AppBskyActorDefsProfileViewDetailed);
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PostComAtprotoRepoDeleteRecordBody {
+    pub repo: AtIdentifier,
     pub rkey: RKey,
+    pub collection: NSID,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swap_commit: Option<CID>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub swap_record: Option<CID>
+    pub swap_record: Option<CID>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct XrpcAppBskyFeedGetPosts {
-    pub uris: Vec<RecordUri>
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct XrpcAppBskyFeedGetFeed {
+pub struct PostComAtprotoRepoDeleteRecord200 {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
-    pub feed: RecordUri
+    pub commit: Option<ComAtprotoRepoDefsCommitMeta>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct XrpcAppBskyFeedGetPostThread {
+pub struct GetAppBskyFeedGetPostThreadParameters {
     pub uri: RecordUri,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub depth: Option<u32>,
+    pub depth: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_height: Option<u32>
+    pub parent_height: Option<u64>,
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+#[serde(tag = "$type")]
+pub enum GetAppBskyFeedGetPostThread200PropertyThread {
+    #[serde(rename = "app.bsky.feed.defs.threadViewPost")]
+    ThreadViewPost(AppBskyFeedDefsThreadViewPost),
+    #[serde(rename = "app.bsky.feed.defs.notFoundPost")]
+    NotFoundPost(AppBskyFeedDefsNotFoundPost),
+    #[serde(rename = "app.bsky.feed.defs.blockedPost")]
+    BlockedPost(AppBskyFeedDefsBlockedPost),
+    #[serde(untagged)]
+    Unknown(Value)
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAppBskyFeedGetPostThread200 {
+    pub thread: GetAppBskyFeedGetPostThread200PropertyThread,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threadgate: Option<AppBskyFeedDefsThreadgateView>,
+}
+

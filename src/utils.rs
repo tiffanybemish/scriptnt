@@ -3,7 +3,9 @@ use std::{sync::{Arc}, time::Duration};
 use anyhow::anyhow;
 use axum::{extract::FromRequestParts, http::{StatusCode, header::{FORWARDED, HOST}}};
 
+use base64::Engine;
 use icu::{locale::Locale};
+use serde::de::Visitor;
 
 use crate::{AppState, Error};
 
@@ -72,4 +74,41 @@ pub(crate) fn format_duration(locale: &Locale, duration: Duration) -> String {
     ).unwrap_or_else(|| timeago::languages::boxup(timeago::English));
 
     return timeago::Formatter::with_language(lang).convert(duration)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Base64(Vec<u8>);
+
+impl <'de> serde::Deserialize<'de> for Base64 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de> {
+        struct ImplVisitor;
+        impl <'de> Visitor<'de> for ImplVisitor {
+            type Value = Base64;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(formatter, "A base64-encoded string")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Base64(base64::prelude::BASE64_STANDARD.decode(v).map_err(|e| {
+                    E::custom(e)
+                })?))
+            }
+        }
+
+        deserializer.deserialize_str(ImplVisitor)
+    }
+}
+
+impl serde::Serialize for Base64 {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer {
+        serializer.serialize_str(&base64::prelude::BASE64_STANDARD.encode(&self.0))
+    }
 }

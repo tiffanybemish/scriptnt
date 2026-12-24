@@ -9,9 +9,9 @@ use maud::{DOCTYPE, Html as PreEscaped, html};
 use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
 
-use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{DID, RecordUri, TID}, session::{AppView, DPoPClient, LogOutRequest, ResponseExt, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
+use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{AtIdentifier, DID, RecordUri, TID}, session::{AppView, DPoPClient, LogOutRequest, ResponseExt, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
 
-pub async fn posts(origin: &Origin, posts: Vec<bsky::PostView>) -> Result<PreEscaped, Error> {
+pub async fn posts(origin: &Origin, posts: Vec<bsky::AppBskyFeedDefsPostView>) -> Result<PreEscaped, Error> {
     let now = Timestamp::now();
 
     let root_uri = format!("{}://{}", origin.proto, origin.host);
@@ -26,7 +26,7 @@ pub async fn posts(origin: &Origin, posts: Vec<bsky::PostView>) -> Result<PreEsc
         // Should use u-like-of and u-repost-of as necessary
         .posts {
             @for post in posts {
-                @if let bsky::Record::AppBskyFeedPost(record) = post.record {
+                @if let bsky::Record::AppBskyFeedPost(record) = serde_json::from_value::<bsky::Record>(post.record)? {
                     @let insecure_id = id_specifier();
                     .post .h-entry {
                         a .post-permalink-overlay .u-url href=(format!("{}/profile/{}/post/{}", root_uri, post.author.did, post.uri.rkey)) {}
@@ -79,7 +79,7 @@ pub async fn posts(origin: &Origin, posts: Vec<bsky::PostView>) -> Result<PreEsc
                                             @let reply_count = post.reply_count.unwrap_or(0);
                                             (&icons::COMMENT)
                                             @if reply_count != 0 {
-                                                (format!(" {}", format_num!(".2s", reply_count)))
+                                                (format!(" {}", format_num!(".2s", reply_count as f64)))
                                             }
                                         }
                                     }
@@ -98,14 +98,14 @@ pub async fn posts(origin: &Origin, posts: Vec<bsky::PostView>) -> Result<PreEsc
                                             span .interaction-boosted {
                                                 (&icons::BOOST)
                                                 @if repost_count != 0 {
-                                                    (format!(" {}", format_num!(".2s", repost_count)))
+                                                    (format!(" {}", format_num!(".2s", repost_count as f64)))
                                                 }
                                             }
                                         } @else {
                                             span .interaction-none {
                                                 (&icons::BOOST)
                                                 @if repost_count != 0 {
-                                                    (format!(" {}", format_num!(".2s", repost_count)))
+                                                    (format!(" {}", format_num!(".2s", repost_count as f64)))
                                                 }
                                             }
                                         }
@@ -126,14 +126,14 @@ pub async fn posts(origin: &Origin, posts: Vec<bsky::PostView>) -> Result<PreEsc
                                                 span .interaction-liked {
                                                     (&icons::HEART_FILLED)
                                                     @if like_count != 0 {
-                                                        (format!(" {}", format_num!(".2s", like_count)))
+                                                        (format!(" {}", format_num!(".2s", like_count as f64)))
                                                     }
                                                 }
                                             } @else {
                                                 span .interaction-none {
                                                     (&icons::HEART_HOLLOW)
                                                     @if like_count != 0 {
-                                                        (format!(" {}", format_num!(".2s", like_count)))
+                                                        (format!(" {}", format_num!(".2s", like_count as f64)))
                                                     }
                                                 }
                                             }
@@ -167,19 +167,19 @@ pub(crate) struct ShowFeed {
     feed: Option<RecordUri>
 }
 
-const DEFAULT_PAGE_LIMIT: u32 = 30;
+const DEFAULT_PAGE_LIMIT: u64 = 30;
 
 #[axum::debug_handler]
 pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>>, Query(query): Query<ShowFeed>, OriginalUri(uri): OriginalUri, session: Session) -> Result<Html<String>, Error> {
     let feed = query.feed.as_ref().unwrap_or(&state.atproto_defaults.default_feed);
 
-    let result: bsky::AppBskyFeedGetFeed = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getFeed", AppView::Default).await?.query(&bsky::XrpcAppBskyFeedGetFeed {
+    let result: bsky::GetAppBskyFeedGetFeed200 = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getFeed", AppView::Default).await?.query(&bsky::GetAppBskyFeedGetFeedParameters {
         feed: feed.to_owned(),
         cursor: query.cursor,
         limit: Some(DEFAULT_PAGE_LIMIT)
     }).send().await?.promote_status_err()?.bytes().await?)?;
 
-    let post_list: Vec<bsky::PostView> = result.feed.into_iter().map(|p| p.post).collect();
+    let post_list: Vec<bsky::AppBskyFeedDefsPostView> = result.feed.into_iter().map(|p| p.post).collect();
 
     let root_uri = format!("{}://{}", origin.proto, origin.host);
 
@@ -192,15 +192,15 @@ pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>
     }, uri, session).await?)
 }
 
-const DEFAULT_COMMENT_DEPTH: u32 = 5;
-const DEFAULT_PARENT_HEIGHT: u32 = 5;
+const DEFAULT_COMMENT_DEPTH: u64 = 5;
+const DEFAULT_PARENT_HEIGHT: u64 = 5;
 
 #[axum::debug_handler]
 pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, Path((author, rkey)): Path<(DID, TID)>, OriginalUri(uri): OriginalUri, session: Session) -> Result<Html<String>, Error> {
     // TODO: handle handles
 
-    let result: bsky::AppBskyFeedGetPostThread = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getPostThread", AppView::Default).await?
-        .query(&bsky::XrpcAppBskyFeedGetPostThread {
+    let result: bsky::GetAppBskyFeedGetPostThread200 = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getPostThread", AppView::Default).await?
+        .query(&bsky::GetAppBskyFeedGetPostThreadParameters {
             depth: Some(DEFAULT_COMMENT_DEPTH),
             parent_height: Some(DEFAULT_PARENT_HEIGHT),
             uri: RecordUri {
@@ -213,7 +213,7 @@ pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, P
 
     let mut post_list = vec![];
     match result.thread {
-        bsky::PostEntry::ThreadViewPost(thread_view_post) => {
+        bsky::GetAppBskyFeedGetPostThread200PropertyThread::ThreadViewPost(thread_view_post) => {
             post_list.push(thread_view_post.post);
         },
         _ => {} // TODO: error handling
@@ -222,11 +222,6 @@ pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, P
     Ok(page(client, &origin, html! {
         (posts(&origin, post_list).await?)
     }, uri, session).await?)
-}
-
-#[derive(Debug, Serialize)]
-struct XrpcGetProfile {
-    actor: String,
 }
 
 pub async fn page(client: DPoPClient, origin: &Origin, content: PreEscaped, original_uri: Uri, session: Session) -> Result<Html<String>, Error> {
@@ -245,8 +240,8 @@ pub async fn page(client: DPoPClient, origin: &Origin, content: PreEscaped, orig
                     .auth-status-view {
                         @if let Some(did) = authed_did(&session).await? {
                             {({
-                                let result: bsky::AppBskyActorGetProfile = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.actor.getProfile", AppView::Default).await?.query(&XrpcGetProfile {
-                                    actor: did.did
+                                let result: bsky::GetAppBskyActorGetProfile200 = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.actor.getProfile", AppView::Default).await?.query(&bsky::GetAppBskyActorGetProfileParameters {
+                                    actor: AtIdentifier::DID(did)
                                 }).send().await?.promote_status_err()?.bytes().await?)?;
                                 // TODO: profile image
                                 html! {
