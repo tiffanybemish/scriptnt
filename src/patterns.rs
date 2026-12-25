@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize, de::{Unexpected, Visitor, IntoDeserializer}};
 use pastey::paste;
 
+use crate::utils::Base64;
+
 macro_rules! serde_pattern {
     (
         ($regex:literal, $template:literal $(, $reject:expr)?) =>
@@ -197,4 +199,26 @@ serde_pattern! {
 pub(crate) enum AtIdentifier {
     DID(DID),
     Handle(Handle)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Bytes(
+    #[serde(rename = "$bytes")]
+    pub(crate) Base64
+);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Link(
+    #[serde(rename = "$link")]
+    pub(crate) CID
+);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(tag = "$type", rename = "blob")]
+pub(crate) struct Blob {
+    #[serde(rename = "ref")]
+    pub(crate) link: Link,
+    pub(crate) mime_type: String,
+    pub(crate) size: u64
 }

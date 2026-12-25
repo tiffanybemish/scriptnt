@@ -76,7 +76,7 @@ pub(crate) fn format_duration(locale: &Locale, duration: Duration) -> String {
     return timeago::Formatter::with_language(lang).convert(duration)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Base64(Vec<u8>);
 
 impl <'de> serde::Deserialize<'de> for Base64 {

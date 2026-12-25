@@ -9,7 +9,7 @@ use maud::{DOCTYPE, Html as PreEscaped, html};
 use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
 
-use crate::{AppState, Error, bsky::{self, HasLexicon}, icons, patterns::{AtIdentifier, DID, RecordUri, TID}, session::{AppView, DPoPClient, LogOutRequest, ResponseExt, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
+use crate::{AppState, Error, bsky, icons, patterns::{AtIdentifier, DID, NSID, RecordUri, TID}, session::{AppView, DPoPClient, LogOutRequest, ResponseExt, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
 
 pub async fn posts(origin: &Origin, posts: Vec<bsky::AppBskyFeedDefsPostView>) -> Result<PreEscaped, Error> {
     let now = Timestamp::now();
@@ -173,7 +173,7 @@ const DEFAULT_PAGE_LIMIT: u64 = 30;
 pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>>, Query(query): Query<ShowFeed>, OriginalUri(uri): OriginalUri, session: Session) -> Result<Html<String>, Error> {
     let feed = query.feed.as_ref().unwrap_or(&state.atproto_defaults.default_feed);
 
-    let result: bsky::GetAppBskyFeedGetFeed200 = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getFeed", AppView::Default).await?.query(&bsky::GetAppBskyFeedGetFeedParameters {
+    let result: bsky::AppBskyFeedGetFeedOutput = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getFeed", AppView::Default).await?.query(&bsky::AppBskyFeedGetFeedParameters {
         feed: feed.to_owned(),
         cursor: query.cursor,
         limit: Some(DEFAULT_PAGE_LIMIT)
@@ -199,13 +199,13 @@ const DEFAULT_PARENT_HEIGHT: u64 = 5;
 pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, Path((author, rkey)): Path<(DID, TID)>, OriginalUri(uri): OriginalUri, session: Session) -> Result<Html<String>, Error> {
     // TODO: handle handles
 
-    let result: bsky::GetAppBskyFeedGetPostThread200 = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getPostThread", AppView::Default).await?
-        .query(&bsky::GetAppBskyFeedGetPostThreadParameters {
+    let result: bsky::AppBskyFeedGetPostThreadOutput = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.feed.getPostThread", AppView::Default).await?
+        .query(&bsky::AppBskyFeedGetPostThreadParameters {
             depth: Some(DEFAULT_COMMENT_DEPTH),
             parent_height: Some(DEFAULT_PARENT_HEIGHT),
             uri: RecordUri {
                 did: author,
-                collection: bsky::AppBskyFeedPost::nsid(),
+                collection: NSID { nsid: "app.bsky.feed.post".to_owned() },
                 rkey: rkey.into()
             }
         }).send().await?.promote_status_err()?.bytes().await?
@@ -213,7 +213,7 @@ pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, P
 
     let mut post_list = vec![];
     match result.thread {
-        bsky::GetAppBskyFeedGetPostThread200PropertyThread::ThreadViewPost(thread_view_post) => {
+        bsky::AppBskyFeedGetPostThreadOutputPropertyThread::ThreadViewPost(thread_view_post) => {
             post_list.push(thread_view_post.post);
         },
         _ => {} // TODO: error handling
@@ -240,7 +240,7 @@ pub async fn page(client: DPoPClient, origin: &Origin, content: PreEscaped, orig
                     .auth-status-view {
                         @if let Some(did) = authed_did(&session).await? {
                             {({
-                                let result: bsky::GetAppBskyActorGetProfile200 = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.actor.getProfile", AppView::Default).await?.query(&bsky::GetAppBskyActorGetProfileParameters {
+                                let result: bsky::AppBskyActorGetProfileOutput = serde_json::from_slice(&client.xrpc_query("/xrpc/app.bsky.actor.getProfile", AppView::Default).await?.query(&bsky::AppBskyActorGetProfileParameters {
                                     actor: AtIdentifier::DID(did)
                                 }).send().await?.promote_status_err()?.bytes().await?)?;
                                 // TODO: profile image
