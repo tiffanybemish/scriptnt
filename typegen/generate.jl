@@ -117,7 +117,7 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
                     push!(lines, "#[serde(rename = \"$property\")]")
                     property = namemappings[property]
                 end
-                default = schema ⋄ "default"
+                default = propschema ⋄ "default"
                 defaulted = !isnothing(default) && (
                     default == 0 ||
                     default == "" ||
