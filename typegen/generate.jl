@@ -117,7 +117,16 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
                     push!(lines, "#[serde(rename = \"$property\")]")
                     property = namemappings[property]
                 end
-                optional = !(property in required) || property in nullable
+                default = schema ⋄ "default"
+                defaulted = !isnothing(default) && (
+                    default == 0 ||
+                    default == "" ||
+                    default == false
+                )
+                if defaulted
+                    push!(lines, "#[serde(default)]")
+                end
+                optional =  (!defaulted && !(property in required)) || property in nullable
                 if optional && !(property in nullable)
                     push!(lines, "#[serde(skip_serializing_if = \"Option::is_none\")]")
                 end
