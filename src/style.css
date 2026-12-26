@@ -269,6 +269,8 @@ svg.icon {
     display: flex;
     flex-direction: column;
     gap: calc(var(--spacing)*4);
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 10lh;
 
     .post-permalink-overlay {
         content: "";

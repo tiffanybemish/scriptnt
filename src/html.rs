@@ -122,7 +122,7 @@ pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped
                         }
                         // TODO: render boring background images behind these iframes (without numbers) for while the page is loading
                         .post-interactions {
-                            iframe .interaction-frame name=(format!("{}-comments-frame", insecure_id)) srcdoc=(html! {
+                            iframe .interaction-frame loading="lazy" name=(format!("{}-comments-frame", insecure_id)) srcdoc=(html! {
                                 (DOCTYPE)
                                 html lang="en" .embedded-frame {
                                     head {
@@ -140,7 +140,7 @@ pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped
                                     }
                                 }
                             }.into_string()) {}
-                            iframe .interaction-frame name=(format!("{}-reposts-frame", insecure_id)) srcdoc=(html! {
+                            iframe .interaction-frame loading="lazy" name=(format!("{}-reposts-frame", insecure_id)) srcdoc=(html! {
                                 (DOCTYPE)
                                 html lang="en" .embedded-frame {
                                     head {
@@ -168,7 +168,7 @@ pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped
                                 }
                             }.into_string()) {}
                             div .stack-stuff {
-                                iframe .interaction-frame name=(format!("{}-likes-frame", insecure_id)) srcdoc=(html! {
+                                iframe .interaction-frame loading="lazy" name=(format!("{}-likes-frame", insecure_id)) srcdoc=(html! {
                                     (DOCTYPE)
                                     html lang="en" .embedded-frame {
                                         head {
