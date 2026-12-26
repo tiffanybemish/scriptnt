@@ -11,7 +11,14 @@ use tower_sessions::Session;
 
 use crate::{AppState, Error, bsky, icons, patterns::{AtIdentifier, DID, NSID, RecordUri, TID}, session::{AppView, DPoPClient, LogOutRequest, ResponseExt, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
 
-pub async fn posts(origin: &Origin, posts: Vec<bsky::AppBskyFeedDefsPostView>) -> Result<PreEscaped, Error> {
+struct PostFacade {
+    view: bsky::AppBskyFeedDefsPostView,
+    replying_to: Option<bsky::AppBskyActorDefsProfileViewBasic>,
+    quoted_by: Option<bsky::AppBskyActorDefsProfileViewBasic>,
+    pinned: bool
+}
+
+pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped, Error> {
     let now = Timestamp::now();
 
     let root_uri = format!("{}://{}", origin.proto, origin.host);
@@ -25,12 +32,38 @@ pub async fn posts(origin: &Origin, posts: Vec<bsky::AppBskyFeedDefsPostView>) -
     Ok(html! {
         // Should use u-like-of and u-repost-of as necessary
         .posts {
-            @for post in posts {
+            @for facade in posts {
+                @let post = facade.view;
                 @if let bsky::Record::AppBskyFeedPost(record) = serde_json::from_value::<bsky::Record>(post.record)? {
                     @let insecure_id = id_specifier();
                     .post .h-entry {
                         a .post-permalink-overlay .u-url href=(format!("{}/profile/{}/post/{}", root_uri, post.author.did, post.uri.rkey)) {}
                         a .hidden .u-uri href=(post.uri.to_string()) {}
+                        .post-extra {
+                            @if facade.pinned {
+                                div .minor-text {
+                                    div .post-extra-icon {
+                                        (&icons::PINNED)
+                                    }
+                                    div .post-extra-content { "pinned" }
+                                }
+                            } @else if let Some(reposted) = facade.quoted_by {
+                                a .post-extra-link href=(format!("{}/profile/{}", root_uri, reposted.did)) {
+                                    div .minor-text {
+                                        div .post-extra-icon {
+                                            (&icons::BOOST)
+                                        }
+                                        div .post-extra-content {
+                                            (format!("{} reposted", (reposted.display_name.and_then(|s| if s.trim().is_empty() {
+                                                None
+                                            } else {
+                                                Some(s.trim().to_owned())
+                                            }).unwrap_or_else(|| format!("@{}", reposted.handle.handle)))))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         .post-header {
                             a .post-author .post-author-link .p-author .h-card .u-url href=(format!("{}/profile/{}", root_uri, post.author.did)) {
                                 @if let Some(uri) = post.author.avatar {
@@ -179,7 +212,18 @@ pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>
         limit: Some(DEFAULT_PAGE_LIMIT)
     }).send().await?.promote_status_err()?.bytes().await?)?;
 
-    let post_list: Vec<bsky::AppBskyFeedDefsPostView> = result.feed.into_iter().map(|p| p.post).collect();
+    let post_list: Vec<_> = result.feed.into_iter().map(|p| {
+        let (quoted_by, pinned) = match p.reason {
+            Some(bsky::AppBskyFeedDefsFeedViewPostPropertyReason::ReasonRepost(repost)) => (Some(repost.by), false),
+            Some(bsky::AppBskyFeedDefsFeedViewPostPropertyReason::ReasonPin(_)) => (None, true),
+            _ => (None, false)
+        };
+        PostFacade {
+            view: p.post,
+            replying_to: p.reply.and_then(|r| r.grandparent_author),
+            quoted_by, pinned
+        }
+    }).collect();
 
     let root_uri = format!("{}://{}", origin.proto, origin.host);
 
@@ -214,7 +258,12 @@ pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, P
     let mut post_list = vec![];
     match result.thread {
         bsky::AppBskyFeedGetPostThreadOutputPropertyThread::ThreadViewPost(thread_view_post) => {
-            post_list.push(thread_view_post.post);
+            post_list.push(PostFacade {
+                view: thread_view_post.post,
+                replying_to: None,
+                quoted_by: None,
+                pinned: false
+            });
         },
         _ => {} // TODO: error handling
     } // TODO: rest of thread

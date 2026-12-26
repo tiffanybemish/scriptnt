@@ -51,6 +51,8 @@ function makerustname(type)
     join([uppercasefirst(w) for w in split(type, r"[.#]")])
 end
 
+# TODO: generate nested struct types (array items, properties, enum entries) in modules
+
 function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.definitions, requiredefn = false)
     println("Generating $type...")
     kind = schema ⋄ "type"

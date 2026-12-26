@@ -30,43 +30,44 @@ pub async fn post_like_count(session: Session, client: DPoPClient, _: State<Arc<
     let mut likes = post.like_count.unwrap_or(0);
     let mut i_like = false;
 
-    match (post.viewer.as_ref(), authed_did(&session).await?) {
-        (Some(viewer), Some(did)) => {
-            match viewer.like {
-                Some(ref uri) => {
-                    let _: bsky::ComAtprotoRepoDeleteRecordOutput = client.xrpc_procedure("/xrpc/com.atproto.repo.deleteRecord", AppView::None).await?.json(&bsky::ComAtprotoRepoDeleteRecordInput {
-                        collection: NSID { nsid: "app.bsky.feed.like".to_owned() },
-                        repo: AtIdentifier::DID(did),
-                        rkey: uri.clone().rkey,
-                        swap_commit: None,
-                        swap_record: None
-                    }).send().await?.promote_status_err()?.json().await?;
-                    if likes > 0 {
-                        likes -= 1;
-                    }
-                    i_like = false;
-                },
-                None => {
-                    let _: bsky::ComAtprotoRepoCreateRecordOutput = client.xrpc_procedure("/xrpc/com.atproto.repo.createRecord", AppView::None).await?.json(&bsky::ComAtprotoRepoCreateRecordInput {
-                        collection: NSID { nsid: "app.bsky.feed.like".to_owned() },
-                        repo: AtIdentifier::DID(did),
-                        record: serde_json::to_value(bsky::Record::AppBskyFeedLike(bsky::AppBskyFeedLike {
-                            created_at: Timestamp::now(),
-                            subject: bsky::ComAtprotoRepoStrongRef {
-                                uri: query.uri,
-                                cid: query.cid
-                            },
-                            via: None
-                        }))?,
-                        rkey: None,
-                        swap_commit: None,
-                        validate: Some(true)
-                    }).send().await?.promote_status_err()?.json().await?;
+    let (like, did) = match (post.viewer.as_ref(), authed_did(&session).await?) {
+        (Some(viewer), Some(did)) => (viewer.like.as_ref(), Some(did)),
+        _ => (None, None)
+    };
 
-                    likes += 1;
-                    i_like = true;
-                }
+    match (like, did) {
+        (Some(uri), Some(did)) => {
+            let _: bsky::ComAtprotoRepoDeleteRecordOutput = client.xrpc_procedure("/xrpc/com.atproto.repo.deleteRecord", AppView::None).await?.json(&bsky::ComAtprotoRepoDeleteRecordInput {
+                collection: NSID { nsid: "app.bsky.feed.like".to_owned() },
+                repo: AtIdentifier::DID(did),
+                rkey: uri.clone().rkey,
+                swap_commit: None,
+                swap_record: None
+            }).send().await?.promote_status_err()?.json().await?;
+            if likes > 0 {
+                likes -= 1;
             }
+            i_like = false;
+        },
+        (None, Some(did)) => {
+            let _: bsky::ComAtprotoRepoCreateRecordOutput = client.xrpc_procedure("/xrpc/com.atproto.repo.createRecord", AppView::None).await?.json(&bsky::ComAtprotoRepoCreateRecordInput {
+                collection: NSID { nsid: "app.bsky.feed.like".to_owned() },
+                repo: AtIdentifier::DID(did),
+                record: serde_json::to_value(bsky::Record::AppBskyFeedLike(bsky::AppBskyFeedLike {
+                    created_at: Timestamp::now(),
+                    subject: bsky::ComAtprotoRepoStrongRef {
+                        uri: query.uri,
+                        cid: query.cid
+                    },
+                    via: None
+                }))?,
+                rkey: None,
+                swap_commit: None,
+                validate: Some(true)
+            }).send().await?.promote_status_err()?.json().await?;
+
+            likes += 1;
+            i_like = true;
         },
         _ => {}
     }
