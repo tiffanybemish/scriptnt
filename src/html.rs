@@ -11,11 +11,13 @@ use tower_sessions::Session;
 
 use crate::{AppState, Error, bsky, icons, patterns::{AtIdentifier, DID, NSID, RecordUri, TID}, session::{AppView, DPoPClient, LogOutRequest, ResponseExt, authed_did}, style::MAIN_STYLE, utils::{Origin, format_duration}};
 
-struct PostFacade {
+pub struct PostFacade {
     view: bsky::AppBskyFeedDefsPostView,
-    replying_to: Option<bsky::AppBskyActorDefsProfileViewBasic>,
+    replying_to: Option<bsky::AppBskyFeedDefsPostView>,
     quoted_by: Option<bsky::AppBskyActorDefsProfileViewBasic>,
-    pinned: bool
+    pinned: bool,
+    grandparent: bool,
+    children: Vec<PostFacade>
 }
 
 pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped, Error> {
@@ -39,15 +41,17 @@ pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped
                     .post .h-entry {
                         a .post-permalink-overlay .u-url href=(format!("{}/profile/{}/post/{}", root_uri, post.author.did, post.uri.rkey)) {}
                         a .hidden .u-uri href=(post.uri.to_string()) {}
-                        .post-extra {
-                            @if facade.pinned {
+                        @if facade.pinned {
+                            .post-extra {
                                 div .minor-text {
                                     div .post-extra-icon {
                                         (&icons::PINNED)
                                     }
                                     div .post-extra-content { "pinned" }
                                 }
-                            } @else if let Some(reposted) = facade.quoted_by {
+                            }
+                        } @else if let Some(reposted) = facade.quoted_by {
+                            .post-extra {
                                 a .post-extra-link href=(format!("{}/profile/{}", root_uri, reposted.did)) {
                                     div .minor-text {
                                         div .post-extra-icon {
@@ -94,11 +98,29 @@ pub async fn posts(origin: &Origin, posts: Vec<PostFacade>) -> Result<PreEscaped
                                 })
                             }
                         }
+                        @if let Some(replying) = facade.replying_to {
+                            .post-extra {
+                                .post-extra-content {
+                                    a .post-extra-link href=(format!("{}/profile/{}/post/{}", root_uri, replying.author.did, replying.uri.rkey)) {
+                                        div .minor-text {
+                                            div .post-extra-content {
+                                                (format!("replying to {}", (replying.author.display_name.and_then(|s| if s.trim().is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(s.trim().to_owned())
+                                                }).unwrap_or_else(|| format!("@{}", replying.author.handle.handle)))))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         .post-content .e-content {
                             p .post-content-text {
                                 (record.text)
                             }
                         }
+                        // TODO: render boring background images behind these iframes (without numbers) for while the page is loading
                         .post-interactions {
                             iframe .interaction-frame name=(format!("{}-comments-frame", insecure_id)) srcdoc=(html! {
                                 (DOCTYPE)
@@ -220,8 +242,13 @@ pub async fn feed(origin: Origin, client: DPoPClient, state: State<Arc<AppState>
         };
         PostFacade {
             view: p.post,
-            replying_to: p.reply.and_then(|r| r.grandparent_author),
-            quoted_by, pinned
+            replying_to: p.reply.and_then(|r| match r.parent {
+                bsky::AppBskyFeedDefsReplyRefPropertyParent::PostView(v) => Some(*v),
+                _ => None
+            }),
+            quoted_by, pinned,
+            grandparent: false,
+            children: vec![]
         }
     }).collect();
 
@@ -262,7 +289,9 @@ pub async fn post(origin: Origin, client: DPoPClient, _: State<Arc<AppState>>, P
                 view: thread_view_post.post,
                 replying_to: None,
                 quoted_by: None,
-                pinned: false
+                pinned: false,
+                grandparent: false,
+                children: vec![]
             });
         },
         _ => {} // TODO: error handling

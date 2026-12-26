@@ -320,7 +320,7 @@ pub enum AppBskyEmbedExternalViewPropertyData {
     #[serde(rename = "app.bsky.embed.external#viewArticle")]
     ViewArticle(AppBskyEmbedExternalViewArticle),
     #[serde(rename = "app.bsky.embed.external#viewArticlePublication")]
-    ViewArticlePublication(AppBskyEmbedExternalViewArticlePublication),
+    ViewArticlePublication(Box<AppBskyEmbedExternalViewArticlePublication>),
     #[serde(rename = "app.bsky.embed.external#viewGallery")]
     ViewGallery(AppBskyEmbedExternalViewGallery),
     #[serde(rename = "app.bsky.embed.external#viewLivestream")]
@@ -668,7 +668,7 @@ pub enum AppBskyEmbedRecordWithMediaViewPropertyMedia {
     #[serde(rename = "app.bsky.embed.gallery#view")]
     GalleryView(AppBskyEmbedGalleryView),
     #[serde(rename = "app.bsky.embed.external#view")]
-    ExternalView(AppBskyEmbedExternalView),
+    ExternalView(Box<AppBskyEmbedExternalView>),
     #[serde(untagged)]
     Unknown(Value)
 }
@@ -691,7 +691,7 @@ pub enum AppBskyEmbedRecordViewRecordPropertyEmbedsItems {
     #[serde(rename = "app.bsky.embed.gallery#view")]
     GalleryView(AppBskyEmbedGalleryView),
     #[serde(rename = "app.bsky.embed.external#view")]
-    ExternalView(AppBskyEmbedExternalView),
+    ExternalView(Box<AppBskyEmbedExternalView>),
     #[serde(rename = "app.bsky.embed.record#view")]
     RecordView(Box<AppBskyEmbedRecordView>),
     #[serde(rename = "app.bsky.embed.recordWithMedia#view")]
@@ -985,7 +985,7 @@ pub enum AppBskyFeedDefsPostViewPropertyEmbed {
     #[serde(rename = "app.bsky.embed.gallery#view")]
     GalleryView(AppBskyEmbedGalleryView),
     #[serde(rename = "app.bsky.embed.external#view")]
-    ExternalView(AppBskyEmbedExternalView),
+    ExternalView(Box<AppBskyEmbedExternalView>),
     #[serde(rename = "app.bsky.embed.record#view")]
     RecordView(AppBskyEmbedRecordView),
     #[serde(rename = "app.bsky.embed.recordWithMedia#view")]
@@ -1117,7 +1117,7 @@ pub struct AppBskyFeedDefsBlockedPost {
 #[serde(tag = "$type")]
 pub enum AppBskyFeedDefsReplyRefPropertyParent {
     #[serde(rename = "app.bsky.feed.defs#postView")]
-    PostView(AppBskyFeedDefsPostView),
+    PostView(Box<AppBskyFeedDefsPostView>),
     #[serde(rename = "app.bsky.feed.defs#notFoundPost")]
     NotFoundPost(AppBskyFeedDefsNotFoundPost),
     #[serde(rename = "app.bsky.feed.defs#blockedPost")]
@@ -1131,11 +1131,11 @@ pub enum AppBskyFeedDefsReplyRefPropertyParent {
 #[serde(tag = "$type")]
 pub enum AppBskyFeedDefsReplyRefPropertyRoot {
     #[serde(rename = "app.bsky.feed.defs#postView")]
-    PostView(AppBskyFeedDefsPostView),
+    PostView(Box<AppBskyFeedDefsPostView>),
     #[serde(rename = "app.bsky.feed.defs#notFoundPost")]
     NotFoundPost(AppBskyFeedDefsNotFoundPost),
     #[serde(rename = "app.bsky.feed.defs#blockedPost")]
-    BlockedPost(AppBskyFeedDefsBlockedPost),
+    BlockedPost(Box<AppBskyFeedDefsBlockedPost>),
     #[serde(untagged)]
     Unknown(Value)
 }
@@ -1176,7 +1176,7 @@ pub enum AppBskyFeedDefsThreadViewPostPropertyParent {
     #[serde(rename = "app.bsky.feed.defs#notFoundPost")]
     NotFoundPost(AppBskyFeedDefsNotFoundPost),
     #[serde(rename = "app.bsky.feed.defs#blockedPost")]
-    BlockedPost(AppBskyFeedDefsBlockedPost),
+    BlockedPost(Box<AppBskyFeedDefsBlockedPost>),
     #[serde(untagged)]
     Unknown(Value)
 }
@@ -1190,7 +1190,7 @@ pub enum AppBskyFeedDefsThreadViewPostPropertyRepliesItems {
     #[serde(rename = "app.bsky.feed.defs#notFoundPost")]
     NotFoundPost(AppBskyFeedDefsNotFoundPost),
     #[serde(rename = "app.bsky.feed.defs#blockedPost")]
-    BlockedPost(AppBskyFeedDefsBlockedPost),
+    BlockedPost(Box<AppBskyFeedDefsBlockedPost>),
     #[serde(untagged)]
     Unknown(Value)
 }
@@ -1223,7 +1223,7 @@ pub enum AppBskyFeedGetPostThreadOutputPropertyThread {
     #[serde(rename = "app.bsky.feed.defs#notFoundPost")]
     NotFoundPost(AppBskyFeedDefsNotFoundPost),
     #[serde(rename = "app.bsky.feed.defs#blockedPost")]
-    BlockedPost(AppBskyFeedDefsBlockedPost),
+    BlockedPost(Box<AppBskyFeedDefsBlockedPost>),
     #[serde(untagged)]
     Unknown(Value)
 }

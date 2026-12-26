@@ -7,12 +7,15 @@ using JSON, Downloads
 
 overrides = Dict([
     # TODO: better URI handling in general; I want to allow these types of URI but also exclude insecure URIs (e.g., javascript)
-    "com.atproto.label.defs#label.property.uri" => "String"
+    "com.atproto.label.defs#label.property.uri" => ("String", 24)
 ])
+
+# Size is approximate! Used as a heuristic for boxing nested structs
+const TypeOut = Tuple{String, Int}
 
 struct TypeDefs
     in_progress :: Set{String}
-    defined :: Dict{String, String}
+    defined :: Dict{String, TypeOut}
     records :: Dict{String, String}
     definitions :: Vector{String}
     endpointdefinitions :: Vector{String}
@@ -53,59 +56,60 @@ end
 
 # TODO: generate nested struct types (array items, properties, enum entries) in modules
 
-function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.definitions, requiredefn = false)
+function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.definitions, requiredefn = false) :: TypeOut
     println("Generating $type...")
     kind = schema ⋄ "type"
     isdefined = false
-    out = if type in keys(overrides)
+    out, outsize = if type in keys(overrides)
         overrides[type]
     elseif kind == "integer"
         minint = get(schema, "minimum", typemin(Int))
         out = if minint >= 0
-            "u64"
+            "u64", 8
         else
-            "i64"
+            "i64", 8
         end
     elseif kind == "boolean"
-        out = "bool"
+        out = "bool", 1
     elseif kind == "string"
         format = schema ⋄ "format"
         if format === nothing
-            "String"
+            "String", 24
         elseif format == "at-identifier"
-            "AtIdentifier"
+            "AtIdentifier", 32
         elseif format == "at-uri"
-            "RecordUri"
+            "RecordUri", 24*3
         elseif format == "cid"
-            "CID"
+            "CID", 24
         elseif format == "datetime"
-            "Timestamp"
+            "Timestamp", 12
         elseif format == "did"
-            "DID"
+            "DID", 24
         elseif format == "handle"
-            "Handle"
+            "Handle", 24
         elseif format == "nsid"
-            "NSID"
+            "NSID", 24
         elseif format == "tid"
-            "TID"
+            "TID", 24
         elseif format == "record-key"
-            "RKey"
+            "RKey", 24
         elseif format == "uri"
-            "Url" #override as needed! For e.g. labels
+            "Url", 24 #override as needed! For e.g. labels
         elseif format == "language"
-            "String"
+            "String", 24
         end
     elseif kind == "bytes"
-        "Bytes"
+        "Bytes", 24
     elseif kind == "cid-link"
-        "Link"
+        "Link", 24
     elseif kind == "blob"
-        "Blob"
+        "Blob", 24+24+8
     elseif kind == "array"
         items = schema["items"]
-        delegated = lexicontypefor(typedefs, typefrom, "$type.items", items)
-        "Vec<$delegated>"
+        delegated, _ = lexicontypefor(typedefs, typefrom, "$type.items", items)
+        "Vec<$delegated>", 24
     elseif kind == "object" || kind == "params"
+        fullsize = 0 #size ignores padding!
         isdefined = true
         required = Set(get(schema, "required", []))
         nullable = Set(get(schema, "nullable", []))
@@ -135,10 +139,12 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
                 push!(lines, "pub $(
                     lowercase(replace(property, r"([a-z\d])([A-Z])" => s"\1_\2"))
                 ): $(begin
-                    t = lexicontypefor(typedefs, typefrom, "$(type).property.$(property)", propschema)
+                    t, tsize = lexicontypefor(typedefs, typefrom, "$(type).property.$(property)", propschema)
                     if optional
+                        fullsize += tsize + 8
                         "Option<$t>"
                     else
+                        fullsize += tsize
                         t
                     end
                 end),")
@@ -156,7 +162,7 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
         $(join(["    $line\n" for line in lines]))}
         """
         push!(defns, defstr)
-        rusttypename
+        rusttypename, fullsize
     elseif kind == "permission"
         error("'permission-set' primary type (and nested 'permission') is not currently supported")
     elseif kind == "token"
@@ -172,16 +178,17 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
         if ref in typedefs.in_progress
             # Anything in-progress is surely a struct or enum
             rustname = makerustname(ref)
-            "Box<$rustname>"
+            "Box<$rustname>", 8
         elseif ref in keys(typedefs.defined)
             typedefs.defined[ref]
         else
             referenced = getlexicon(ref)
-            out = lexicontypefor(typedefs, ref, ref, referenced)
-            typedefs.defined[ref] = out
-            out
+            tout = lexicontypefor(typedefs, ref, ref, referenced)
+            typedefs.defined[ref] = tout
+            tout
         end
     elseif kind == "union"
+        biggestsize = 0 # once again, ignore padding!
         isdefined = true
         rusttypename = makerustname(type)
         push!(typedefs.in_progress, type)
@@ -205,18 +212,24 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
                 end
                 ref = replace(ref, r"#main$" => "")
                 push!(lines, "#[serde(rename = \"$ref\")]")
-                defn = if ref in typedefs.in_progress
+                defn, defnsize = if ref in typedefs.in_progress
                     # Anything in-progress is surely a struct or enum
                     rustname = makerustname(ref)
-                    "Box<$rustname>"
+                    "Box<$rustname>", 8
                 elseif ref in keys(typedefs.defined)
-                    typedefs.defined[ref]
+                    t, tsize = typedefs.defined[ref]
+                    if tsize >= 256
+                        "Box<$t>", 8
+                    else
+                        t, tsize
+                    end
                 else
                     referenced = getlexicon(ref)
-                    out = lexicontypefor(typedefs, ref, ref, referenced)
-                    typedefs.defined[ref] = out
-                    out
+                    tout = lexicontypefor(typedefs, ref, ref, referenced)
+                    typedefs.defined[ref] = tout
+                    tout
                 end
+                biggestsize = max(biggestsize, defnsize)
                 push!(lines, "$(optionnames[i])($defn),")
             end
         finally
@@ -235,9 +248,9 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
         $(join(["    $line\n" for line in lines]))}
         """
         push!(defns, defstr)
-        rusttypename
+        rusttypename, biggestsize + 8
     elseif kind == "unknown"
-        "Value"
+        "Value", 32
     elseif kind == "record"
         recordschema = schema["record"]
         out = lexicontypefor(typedefs, typefrom, type, recordschema; defns = typedefs.recorddefinitions, requiredefn = true)
@@ -252,7 +265,7 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
         if !isnothing(outschema)
             lexicontypefor(typedefs, typefrom, "$type.output", outschema; defns = typedefs.endpointdefinitions, requiredefn = true)
         end
-        return nothing
+        return makerustname(type), 0
     elseif kind == "procedure"
         parameters = schema ⋄ "parameters"
         if !isnothing(parameters)
@@ -266,7 +279,7 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
         if !isnothing(inschema)
             lexicontypefor(typedefs, typefrom, "$type.input", inschema; defns = typedefs.endpointdefinitions, requiredefn = true)
         end
-        return nothing
+        return makerustname(type), 0
     elseif kind == "subscription" ||
            kind == "permission-set" ||
            kind == "space"
@@ -328,6 +341,7 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
         end
         push!(defns, defstr)
         out = rusttypename
+        outsize = 8
     end
 
     if requiredefn && !isdefined
@@ -340,7 +354,7 @@ function lexicontypefor(typedefs, typefrom, type, schema; defns = typedefs.defin
             """)
         end
     end
-    return out
+    return (out, outsize)
 end
 
 typeheaders = """
